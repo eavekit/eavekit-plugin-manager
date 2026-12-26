@@ -94,7 +94,7 @@ class Store:
 
     def make(self) -> None:
         """建好文件夹，由安装的一方做。"""
-        for d in (self.plugins, self.root / "generations", self.slips):
+        for d in (self.plugins, self.root / "generations", self.root / "gone", self.slips):
             d.mkdir(parents=True, exist_ok=True)
 
     # ---------------- 包 ----------------
@@ -145,8 +145,16 @@ class Store:
         """{插件名: {version, source, sha256, auto, force}}。auto 是当初顺带装上的；force 是强制加载，写着两个版本。"""
         return read(self.root / "generations" / f"{self.current if number is None else number}.json", {})
 
-    def add(self, plugins: dict[str, dict[str, str]]) -> int:
+    def gone(self, number: int | None = None) -> list[str]:
+        """这一代里卸掉了哪些内置的。单独放一个文件夹：退回旧版站点时，旧的不认识它，内置的就都回来，数据还在。"""
+        return read(self.root / "gone" / f"{self.current if number is None else number}.json", [])
+
+    def add(self, plugins: dict[str, dict[str, str]], gone: Collection[str] | None = None) -> int:
+        """gone 不写就和现在这一代一样。"""
+        gone = sorted(self.gone() if gone is None else gone)
         number = max([0, *(int(f.stem) for f in (self.root / "generations").glob("[0-9]*.json"))]) + 1
+        (self.root / "gone").mkdir(exist_ok=True)
+        write(self.root / "gone" / f"{number}.json", gone)  # 先写它，不然断在中间，卸掉的又回来了
         write(self.root / "generations" / f"{number}.json", plugins)
         return number
 
@@ -168,6 +176,7 @@ class Store:
         used = {self.home(name, x) for n in stay for name, x in self.generation(n).items()}
         for n in set(numbers) - stay:
             (self.root / "generations" / f"{n}.json").unlink()
+            (self.root / "gone" / f"{n}.json").unlink(missing_ok=True)
         for home in self.plugins.glob("*/*"):
             if home not in used:
                 shutil.rmtree(home, ignore_errors=True)

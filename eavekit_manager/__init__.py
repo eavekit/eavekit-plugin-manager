@@ -4,11 +4,11 @@
 
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Annotated, Literal
 
-from eavekit import CAPABILITIES, VERSION, Permission, Plugin, icon, written
+from eavekit import CAPABILITIES, VERSION, Permission, Plugin, icon, wants, written
 from fastapi import APIRouter, HTTPException, Request
 from fastapi import Path as Path_
 from fastapi.responses import FileResponse
@@ -60,6 +60,7 @@ class Line(BaseModel):
 
 class Also(BaseModel):
     also: list[str] = Field(default=[], max_length=50)
+    purge: bool = False
 
 
 class Manager(Plugin):
@@ -67,7 +68,7 @@ class Manager(Plugin):
     title = "插件管理"
     tags = ("后台",)
     protocol = "0.1"
-    version = "0.8.2"
+    version = "0.9.0"
     project = "eavekit/eavekit-plugin-manager"
     essential = True
     needs = ("step_up",)
@@ -76,8 +77,9 @@ class Manager(Plugin):
     permissions = (Permission("manager:use", "查看、启用和停用插件", "插件管理"), Permission("manager:install", "安装、更新和卸载插件", "插件管理"))
 
     def __init__(self, folder: Path | None = None, fixed: Iterable[str] = ()) -> None:
-        """folder 是放插件的文件夹，不给就只能开关，不能在后台装。fixed 是不能关、也不能卸的，例如登录。"""
+        """folder 是放插件的文件夹，不给就只能开关，不能在后台装。fixed 是不能关、也不能卸的，例如登录；写成 {名字: 为什么}，原因就显示在页面上。"""
         self.store, self.fixed = Store(folder) if folder else None, {self.name, *fixed}
+        self._reasons = {self.name: "缺少它将无法管理插件", **(fixed if isinstance(fixed, Mapping) else {})}
 
     def setup(self, kit):
         if not isinstance(kit, LiveKit):
@@ -105,6 +107,16 @@ class Manager(Plugin):
         have = [Item(p.name, p.version, "", project=p.project, depends=tuple(p.depends), provides=tuple(p.provides),
                      takes=(*p.needs, *p.uses)) for p in self._every()]
         return unused(name, have, [n for n, x in here.items() if x.get("auto")], self.kit.replace)
+
+    def _needed(self, p: Plugin) -> str:
+        """为什么不能卸，能卸的是空的。"""
+        return self._reasons.get(p.name) or "后台运行必需" if p.name in self.kit.fixed or p.essential else ""
+
+    def _helps(self, p: Plugin) -> list[str]:
+        """没有它也能用、但会少些功能的，返回标题。必须有它的在 users_of。"""
+        users = self.kit.users_of(p.name)
+        return [x.title or x.name for x in self.kit.live() if x is not p and x.name not in users
+                and ({*x.uses} & {*p.provides} or p.project and p.project in {w.project for w in wants.of(x, "suggests")})]
 
     def badge(self, db, user) -> int:
         return len(self.kit.broken) if self.kit.host.can(user, "manager:use") else 0
@@ -167,20 +179,27 @@ class Manager(Plugin):
                         "version": p.version, "on": kit.is_on(p.name), "icon": icon.of(p), "here": p.name in here,
                         "source": mine.get("source", ""), "auto": bool(mine.get("auto")),
                         "forced": p.name in kit.forced, "essential": p.essential, "fixed": p.name in kit.fixed, "users": kit.users_of(p.name),
-                        "lone": self._lone(p.name) if p.name in here else [], "why": b.why if b else "", "because": b.because if b else ""}
+                        "lone": self._lone(p.name) if p.name in here else [],
+                        "needed": self._needed(p), "helps": self._helps(p), "why": b.why if b else "", "because": b.because if b else ""}
 
             def core(row):
                 """插件管理自己和框架：镜像里总有一份，后台能换成更新的，不能关也不能卸。"""
                 mine = here.get(row["name"], {})
                 fresh = bool(mine) and usable(row["name"], mine["version"])
-                return {**row, "core": True, "here": fresh, "source": mine["source"] if fresh else "", "lone": []}
+                return {**row, "core": True, "needed": row.get("needed") or "后台运行必需", "here": fresh, "source": mine["source"] if fresh else "", "lone": []}
 
             blank = {"on": True, "icon": "", "auto": False, "forced": False, "essential": True, "fixed": True, "users": [], "why": "", "because": ""}
             eaves = {"name": "eavekit", "title": "屋檐框架", "project": FRAMEWORK, "about": "加载和运行插件的基础框架",
                      "tags": [], "version": VERSION, **blank, "icon": icon.of(Plugin())}
             rows = [core(eaves), *(core(one(p)) if p.name == self.name else one(p) for p in self._every())]
             last = self.store.told() if self.store else {}
-            return {"plugins": rows, "can_install": self.store is not None, "last": last, "framework": VERSION}
+            def away(p):
+                """卸掉的内置插件，市场里能装回来。"""
+                about, tags = written.about(p)
+                keep = ("name", "title", "version", "project", "depends", "needs", "uses", "provides")
+                return {k: list(v) if isinstance(v := getattr(p, k), tuple | list) else v for k in keep} | {"about": about, "tags": tags, "icon": icon.of(p)}
+
+            return {"plugins": rows, "gone": [away(p) for p in kit.gone], "can_install": self.store is not None, "last": last, "framework": VERSION}
 
         @api.get("/available")
         def available(me=use):
@@ -263,16 +282,25 @@ class Manager(Plugin):
         @api.post("/{name}/remove", status_code=202)
         def remove(name: str, body: Also, request: Request, me=change, db=db_):
             """卸掉，数据留着，要刚验证过身份。`also` 是一起清掉的，只能是当初顺带装上、现在没人用的"""
-            if name not in self._here():
-                raise HTTPException(404, "此插件不是在后台安装的，请在站点清单中移除")
-            if kept := {name, *body.also} & {*kit.fixed, *CORE}:
-                raise HTTPException(422, f"{'、'.join(sorted(kept))} 是后台必需的插件，不能卸载")
+            every = {p.name: p for p in self._every()}
+            if name not in every and name not in self._here():
+                raise HTTPException(404, "插件未安装")
+            if kept := sorted(n for n in {name, *body.also} if n in CORE or n in every and self._needed(every[n])):
+                raise HTTPException(422, f"{'、'.join(kept)} 是后台必需的插件，不能卸载")
             if users := kit.users_of(name):
-                raise HTTPException(409, f"{'、'.join(users)} 依赖此插件，请先卸载这些插件")
+                raise HTTPException(409, f"{'、'.join(users)} 依赖此插件，请先卸载或停用这些插件")
             if set(body.also) - set(self._lone(name)):
                 raise HTTPException(409, "要一并卸载的插件正在被使用")
             every = "、".join([name, *body.also])
-            return self._ask(db, me, request, "plugin.remove", f"卸载 {every}", every, (), do="remove", name=name, also=body.also)
+            return self._ask(db, me, request, "plugin.remove", f"卸载 {every}{' 并删除数据' if body.purge else ''}", f"{every}{'，同时删除数据' if body.purge else ''}", (),
+                             do="remove", name=name, also=body.also, purge=body.purge)
+
+        @api.post("/{name}/bring", status_code=202)
+        def bring(name: str, request: Request, me=change, db=db_):
+            """把卸掉的内置插件装回来，要刚验证过身份。没删过的数据接着用"""
+            if name not in {p.name for p in kit.gone}:
+                raise HTTPException(404, "没有卸载过此内置插件")
+            return self._ask(db, me, request, "plugin.bring", f"安装 {name}", name, (), do="bring", name=name)
 
         def turn(name: str, on: bool, request: Request, me, db):
             if not on:

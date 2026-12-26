@@ -88,7 +88,7 @@ def _parts(args, *, install: bool, serve: bool) -> None:
         from .installer import Installer
 
         told = tomllib.loads(args.config.read_text("utf-8"))
-        parts.append(Installer(args.site, root, [Source(**s) for s in told["source"]], prefer=told.get("prefer"), an_hour=told.get("an_hour", 12), lines=told.get("lines", "")))
+        parts.append(Installer(args.site, root, [Source(**s) for s in told["source"]], prefer=told.get("prefer"), an_hour=told.get("an_hour", 30), lines=told.get("lines", "")))
     if serve:
         from .runner import Runner
 

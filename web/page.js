@@ -7,7 +7,7 @@ export const createPage = (host, options = {}) => {
   const verify = host.verify && (async what => { s.away = true; try { return await host.verify(what) } finally { s.away = false } })
   const manager = createManager({ api: host.api, verify }, options)
   const may = host.can?.('manager:install') ?? true
-  const s = reactive({ away: false, spent: 0, picked: {}, tab: 'here', plugins: [], can: false, list: [], bad: [], names: {}, at: 0, busy: '', said: '', wrong: false, ask: null, find: '', tag: '', page: 1, size: 10, also: true, turning: '', failed: null, sources: [], authors: [], from: '', url: '', called: '', open: '', back: 0, lost: {}, github: null, line: '', shop: { name: '', url: '', key: '' } })
+  const s = reactive({ away: false, spent: 0, picked: {}, tab: 'here', plugins: [], gone: [], purge: false, can: false, list: [], bad: [], names: {}, at: 0, busy: '', said: '', wrong: false, ask: null, find: '', tag: '', page: 1, size: 10, also: true, turning: '', failed: null, sources: [], authors: [], from: '', url: '', called: '', open: '', back: 0, lost: {}, github: null, line: '', shop: { name: '', url: '', key: '' } })
   const say = (text, wrong = false) => { s.said = text; s.wrong = wrong }
   // 截图在清单后面才到，到了再看一眼
   let gone = false, watching = false
@@ -19,7 +19,10 @@ export const createPage = (host, options = {}) => {
   }
   const load = async () => {
     const [here, there] = await Promise.all([manager.installed(), manager.available()])
-    Object.assign(s, { plugins: here.plugins, can: here.can_install, list: there.plugins, bad: there.bad, sources: there.sources ?? [], authors: there.authors ?? [], github: there.github, at: there.at, drawing: !!there.drawing, names: there.capabilities })
+    const gone = here.gone ?? []
+    // 卸掉的内置插件也排在市场里，来源是空的。来源里要是也有它，只留内置的
+    const own = gone.map(p => ({ notes: '', suggests: [], ...p, source: '', problems: [], versions: [], own: true }))
+    Object.assign(s, { plugins: here.plugins, gone, can: here.can_install, list: [...own, ...there.plugins.filter(p => !gone.some(x => x.name === p.name))], bad: there.bad, sources: there.sources ?? [], authors: there.authors ?? [], github: there.github, at: there.at, drawing: !!there.drawing, names: there.capabilities })
     if (s.drawing && !watching) pictures()
   }
   const run = async (busy, what) => {
@@ -31,7 +34,7 @@ export const createPage = (host, options = {}) => {
   }
   const ended = (title, text, bad = false) => { s.ask = { kind: 'done', title, text, bad } }
   const told = async (good, bad, last) => {
-    if (last.state === 'done') { await options.changed?.(); ended(good, `操作完成，后台中断 ${last.stopped} 秒。`) } else if (last.state === 'refused') ended(bad, `未做任何更改：${last.why}`, true)
+    if (last.left) { await options.changed?.(); ended('已卸载，但数据删除失败', `${last.left}。可能还有数据没删完，可重新安装后再次卸载并删除。`, true) } else if (last.state === 'done') { await options.changed?.(); ended(good, `操作完成，后台中断 ${last.stopped} 秒。`) } else if (last.state === 'refused') ended(bad, `未做任何更改：${last.why}`, true)
     else ended(bad, `${last.why}。${last.back ? `已自动回退${last.restored ? '，数据库已恢复' : ''}` : '自动回退失败，请在服务器上处理'}。`, true)
   }
   // 设置的表单是站点的，这里只放一个按钮。站点没给，或者这个插件没有设置，就不放。每次画的时候都重新问
@@ -83,7 +86,12 @@ export const createPage = (host, options = {}) => {
     if (last.state === 'done') s.picked = Object.fromEntries(Object.entries(s.picked).filter(([, x]) => !plan.items.some(y => y.name === x.name))) // 没装的还勾着
     return last
   }, does === '安装' && !plan.more?.length)
-  const remove = p => act(p.name, ` ${p.title} `, '卸载', `${p.title} 已卸载，数据已保留`, seen => manager.remove(p.name, p.title, s.also ? p.lone : [], seen))
+  const remove = p => {
+    const { also, purge } = s
+    return act(p.name, ` ${p.title} `, '卸载', `${p.title} 已卸载，数据已${purge ? '删除' : '保留'}`, seen => manager.remove(p.name, p.title, also ? p.lone : [], seen, purge))
+  }
+  // 卸掉的内置插件，装回来不用下载
+  const bring = p => act(p.name, ` ${p.title} `, '安装', `${p.title} 已安装`, seen => manager.bring(p.name, p.title, seen), true)
   const refresh = () => run('refresh', async () => {
     const before = (await manager.available()).at // 页面上记着的可能旧了，不能拿来比
     await manager.refresh()
@@ -117,7 +125,7 @@ export const createPage = (host, options = {}) => {
     return all.length > 1 && h('div', { class: 'eave-tags', role: 'group', 'aria-label': '按标签筛选' }, all.map(t => button(t, () => { s.tag = s.tag === t ? '' : t; s.page = 1 }, { key: t, 'aria-pressed': s.tag === t, disabled: false })))
   }
   // 不能停的也画开关，灰着，旁边写为什么
-  const held = p => p.fixed ? '后台必需，不能停用' : p.on && p.users.length ? `${p.users.map(title).join('、')} 依赖此插件，不能停用` : ''
+  const held = p => p.fixed || p.needed ? `必需：${p.needed || '后台运行必需'}` : p.on && p.users.length ? `${p.users.map(title).join('、')} 依赖此插件，不能停用或卸载` : ''
   const toggle = p => h('input', {
     type: 'checkbox', role: 'switch', checked: p.on, disabled: !!held(p) || !!p.why || (!!s.busy && s.turning !== p.name), 'aria-label': p.title, 'aria-busy': s.turning === p.name || undefined,
     'aria-describedby': held(p) ? `eave-held-${p.name}` : undefined, onClick: e => { e.preventDefault(); turn(p) }
@@ -179,13 +187,20 @@ export const createPage = (host, options = {}) => {
     out: () => {
       const p = s.ask.plugin
       return {
-        title: `卸载 ${p.title}？`, lead: '尚未开始卸载，点击“确认卸载”后执行。', yes: '确认卸载', go: () => remove(p),
+        title: `卸载 ${p.title}？`, lead: `尚未开始卸载，点击“${s.purge ? '卸载并删除数据' : '确认卸载'}”后执行。`, yes: s.purge ? '卸载并删除数据' : '确认卸载', go: () => remove(p),
         body: [
-          h('p', '卸载后保留数据和设置，重新安装后可继续使用。'),
+          h('p', `${s.purge ? '' : '卸载后保留数据和设置，重新安装后可继续使用。'}${p.here ? '' : '可随时在“市场”中重新安装，更新站点不会自动装回。'}`),
+          p.helps?.length > 0 && h('p', `${p.helps.join('、')} 会用到此插件，卸载后相关功能不可用。`),
+          h('label', { class: 'eave-also' }, [h('input', { type: 'checkbox', checked: s.purge, onChange: e => { s.purge = e.target.checked } }), ' 同时删除数据']),
+          s.purge && h('p', { class: 'eave-bad', role: 'alert' }, `${p.title}${s.also && p.lone.length ? `、${p.lone.map(title).join('、')}` : ''} 的所有数据将被永久删除，无法恢复。`),
           p.lone.length > 0 && h('label', { class: 'eave-also' }, [h('input', { type: 'checkbox', checked: s.also, onChange: e => { s.also = e.target.checked } }), ` 同时卸载不再需要的依赖插件：${p.lone.map(title).join('、')}`])
         ]
       }
     },
+    bring: () => ({
+      title: `安装 ${s.ask.plugin.title} ${s.ask.plugin.version}？`, lead: '尚未开始安装，点击“确认安装”后执行。', yes: '确认安装', go: () => bring(s.ask.plugin),
+      body: [h('p', '此插件为站点内置，无需下载。如保留了数据和设置，可继续使用。')]
+    }),
     drop: () => ({ title: `移除${s.ask.title}？`, body: [h('p', s.ask.what)], yes: '确认移除', go: s.ask.go }),
     stranger: () => ({
       title: '未信任的作者', body: [h('p', s.ask.why), h('p', '信任后，可以安装此作者签名的所有插件。请先向作者本人核对指纹。'), field('名称', s.called, v => { s.called = v }, { maxlength: 40, pattern: '[\\p{L}\\p{N}_.\\-]+' })],
@@ -211,6 +226,7 @@ export const createPage = (host, options = {}) => {
       ])
     ])))
   }
+  const out = p => p.here && !p.fixed || s.can && !p.core && !p.fixed && p.needed === '' // 旧版后台不说 needed，内置的就照旧不给卸
   const row = p => {
     const up = updates(s.plugins, s.list).find(u => u.name === p.name)
     return h('li', { key: p.name, class: { off: !p.on || p.why } }, [
@@ -223,10 +239,10 @@ export const createPage = (host, options = {}) => {
         s.failed?.name === p.name && h('small', { class: 'eave-bad', role: 'alert' }, `${p.on ? '停用' : '启用'}失败：${s.failed.why}`),
         up && h('small', { class: 'eave-up' }, `可更新到 ${up.version}`)
       ]),
-      s.busy === p.name && !s.turning ? h('span', { class: 'eave-busy', role: 'status' }, '处理中') : (settable(p.name) || may && (up || (p.here && !p.fixed))) && h('div', { class: 'eave-acts' }, [
+      s.busy === p.name && !s.turning ? h('span', { class: 'eave-busy', role: 'status' }, '处理中') : (settable(p.name) || may && (up || out(p))) && h('div', { class: 'eave-acts' }, [
         may && up && button('更新', () => look(p, up.version, up.source), { class: 'eave-main' }),
         settable(p.name) && button('设置', () => options.settings(p.name), { 'aria-label': `设置 ${p.title}` }),
-        may && p.here && !p.fixed && button('卸载', () => { s.also = true; s.ask = { kind: 'out', plugin: p } }, { disabled: !!s.busy || p.users.length > 0 })
+        may && out(p) && button('卸载', () => { Object.assign(s, { also: true, purge: false }); s.ask = { kind: 'out', plugin: p } }, { 'aria-label': `卸载 ${p.title}`, disabled: !!s.busy || p.users.length > 0 })
       ]),
       toggle(p)
     ])
@@ -250,7 +266,7 @@ export const createPage = (host, options = {}) => {
   // 列表里就能装。要强制的不在这里装，点进去看清楚
   const ready = p => {
     const at = standing(p), up = at.up && updates(s.plugins.filter(x => x.name === p.name), s.list)[0]
-    return at.have || at.bad || !up && p.versions.length ? null : { name: p.name, version: up?.version ?? p.version, source: p.source, up: !!up }
+    return p.own || at.have || at.bad || !up && p.versions.length ? null : { name: p.name, version: up?.version ?? p.version, source: p.source, up: !!up }
   }
   const choose = (p, { name, version, source }) => {
     const { [key(p)]: was, ...rest } = s.picked
@@ -263,7 +279,7 @@ export const createPage = (host, options = {}) => {
       h('span', { class: 'eave-top' }, [icon(p), h('strong', p.title), h('small', { class: { 'eave-up': at.up, 'eave-bad': at.bad } }, at.text)]),
       h('span', { class: 'eave-brief' }, p.about),
       h('span', { class: 'eave-name' }, (p.tags ?? []).map(t => h('i', { key: t }, t)))
-    ]), can && h('div', { class: 'eave-do' }, [
+    ]), p.own && may && h('div', { class: 'eave-do' }, [h('small', '内置'), button('安装', () => { s.ask = { kind: 'bring', plugin: p } }, { 'aria-label': `安装 ${p.title}` })]), can && h('div', { class: 'eave-do' }, [
       h('label', [h('input', { type: 'checkbox', checked: on, disabled: !!s.busy || !on && Object.keys(s.picked).length >= 20, 'aria-label': `选择 ${p.title}`, onChange: () => choose(p, can) }), ' 选择']),
       button(can.up ? '更新' : '安装', () => look(p, can.version, can.source), { 'aria-label': `${can.up ? '更新' : '安装'} ${p.title}` })
     ])])
@@ -285,13 +301,13 @@ export const createPage = (host, options = {}) => {
     const have = s.plugins.find(x => x.name === p.name), up = at.up && updates([have], s.list)[0]
     return h('article', { class: 'eave-detail', ref: el => { top = el }, tabindex: -1, 'aria-label': p.title }, [
       button('返回市场', close),
-      h('header', [icon(p), h('div', { class: 'eave-what' }, [h('h2', p.title), about(p), p.tags?.length > 0 && h('div', { class: 'eave-name' }, p.tags.map(t => h('i', { key: t }, t))), small(`${p.version} · ${from(p.source)}`)]),
+      h('header', [icon(p), h('div', { class: 'eave-what' }, [h('h2', p.title), about(p), p.tags?.length > 0 && h('div', { class: 'eave-name' }, p.tags.map(t => h('i', { key: t }, t))), small(`${p.version} · ${p.own ? '内置' : from(p.source)}`)]),
         s.busy === p.name ? h('span', { class: 'eave-busy', role: 'status' }, '处理中') : have && !up ? h('span', { class: 'eave-busy' }, at.text)
-          : may && button(up ? '更新' : !stuck && p.versions.length ? '强制安装' : '安装', () => look(p, up?.version ?? p.version, p.source, !up && !stuck && p.versions.length > 0), { class: 'eave-main', disabled: !!s.busy || stuck }),
+          : may && p.own ? button('安装', () => { s.ask = { kind: 'bring', plugin: p } }, { class: 'eave-main' }) : may && button(up ? '更新' : !stuck && p.versions.length ? '强制安装' : '安装', () => look(p, up?.version ?? p.version, p.source, !up && !stuck && p.versions.length > 0), { class: 'eave-main', disabled: !!s.busy || stuck }),
         have && settable(p.name) && button('设置', () => options.settings(p.name))]),
       ...p.problems.map(w => small(`无法安装：${w}`, true)), ...p.versions.map(w => small(`版本不兼容：${w}`, true)),
       shots(p).length > 0 && h('div', { class: 'eave-shots', tabindex: 0, role: 'group', 'aria-label': '截图' }, shots(p).map((x, n) => image(x, { alt: `${p.title}的截图 ${n + 1}` }))),
-      h('h3', '更新内容'), news(first),
+      ...p.own ? [] : [h('h3', '更新内容'), news(first)],
       rest.length > 0 && h('details', [h('summary', `历史版本（${rest.length}）`), ...rest.map(news)]),
       h('h3', '能力和依赖'), wants(p)
     ])

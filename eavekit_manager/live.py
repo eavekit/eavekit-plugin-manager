@@ -32,6 +32,7 @@ class Mode:
 
     tolerate: bool = False
     force: dict[str, str] = field(default_factory=dict)
+    gone: frozenset[str] = frozenset()  # 在后台卸掉的内置插件
 
 
 mode = Mode()
@@ -72,6 +73,10 @@ class LiveKit(Kit):
         self._seen, self._running = 0.0, False
         self._looking = threading.RLock()  # 开关时插件的 start、stop 里可能又来问
         self._homes: dict[Any, str] = {}  # 接口的函数 → 插件名
+        plugins = list(plugins)
+        must = {n for p in plugins if p.name == "manager" for n in getattr(p, "fixed", ())}
+        self.gone = [p for p in plugins if p.name in mode.gone and p.name not in must and not p.essential]  # 卸掉的：不接上，只留着名字和简介，好装回来
+        plugins = [p for p in plugins if p not in self.gone]
         super().__init__(host, plugins, provide, replace, tolerate=mode.tolerate if tolerate is None else tolerate, skippable=skippable, force={**mode.force, **(force or {})})
 
     # ---------------- 开着哪些 ----------------
@@ -82,7 +87,7 @@ class LiveKit(Kit):
                 self._look()
             finally:
                 self._looking.release()
-        return name not in self._off
+        return name not in self._off and all(p.name != name for p in self.gone)
 
     def live(self) -> list[Plugin]:
         return [p for p in super().live() if self.is_on(p.name)]
