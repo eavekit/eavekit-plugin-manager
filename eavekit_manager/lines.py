@@ -73,7 +73,7 @@ def best(fetched, *kept):
         for text in some:
             try:
                 good.append(read(text))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, RecursionError):
                 continue
         if good:
             return max(good, key=lambda x: x["version"])

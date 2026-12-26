@@ -199,7 +199,7 @@ def test_only_the_plan_that_was_seen_can_be_installed(kit, host, tmp_path):
 def test_a_failed_group_is_told_with_every_name(kit, tmp_path):
     mine = next(p for p in kit.plugins if p.name == "manager")
     last = {"state": "failed", "name": "notes", "why": "mail 坏了", "back": True, "at": time.time()}
-    for more, says in (({"more": ["mail"]}, "notes、mail 没装成，已经退回：mail 坏了"), ({}, "notes 没装成，已经退回：mail 坏了")):
+    for more, says in (({"more": ["mail"]}, "notes、mail 安装失败，已自动回退：mail 坏了"), ({}, "notes 安装失败，已自动回退：mail 坏了")):
         write(tmp_path / "result.json", {**last, **more})
         assert mine.checks(None) == {"manager last": says}
 
@@ -291,7 +291,7 @@ def test_room_for_files_is_tried_before_installing(tmp_path):
     (host.data_dir("disk") / "留着").write_text("x")
     assert no_room(kit, {}, new) == {} and [f.name for f in room.iterdir()] == ["留着"]
     host.data_dir = lambda name: tmp_path / "没有这里"
-    assert "没有地方放文件" in no_room(kit, {}, new)["disk"]
+    assert "文件目录不可用" in no_room(kit, {}, new)["disk"]
 
     def refuse(name):
         raise RuntimeError("先在 config.toml 里写上 data_folder")
@@ -299,3 +299,36 @@ def test_room_for_files_is_tried_before_installing(tmp_path):
     host.data_dir = refuse
     assert "data_folder" in no_room(kit, {}, new)["disk"] and no_room(kit, new, new) == {}  # 装着的不试
     host.engine().dispose()
+
+
+def test_long_polls_end_when_the_service_stops():
+    """挂着等消息的，停的时候马上回 503。已经开始答的让它答完，别的地址不管。"""
+    import asyncio
+
+    from eavekit_manager.child import leaving_polls
+
+    async def go(path, speak=False):
+        leaving, sent, held = asyncio.Event(), [], []
+
+        async def app(scope, receive, send):
+            if speak:
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+            try:
+                await asyncio.sleep(0.3)
+            except asyncio.CancelledError:
+                held.append("cut")
+                raise
+            sent.append("end")
+
+        async def send(message):
+            sent.append(message.get("status", "body"))
+
+        run = asyncio.ensure_future(leaving_polls(app, ["/transfer/poll"], leaving)({"type": "http", "path": path}, None, send))
+        await asyncio.sleep(0.05)
+        leaving.set()
+        await run
+        return sent, held
+
+    assert asyncio.run(go("/api/transfer/poll")) == ([503, "body"], ["cut"])
+    assert asyncio.run(go("/transfer/poll", speak=True)) == ([200, "end"], [])
+    assert asyncio.run(go("/transfer/peers")) == (["end"], [])

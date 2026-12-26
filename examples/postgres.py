@@ -10,6 +10,7 @@ from pathlib import Path
 
 from sqlalchemy.engine import make_url
 
+live_backup = True  # pg_dump 在服务开着时也能备份，更新时就只停几秒
 FOLDER = Path(os.environ.get("BACKUPS", "backups"))
 # 这个库里不用做或做不了的：public 已经有了；后一句是新版工具写的，旧版数据库不认得
 SKIP = (b"CREATE SCHEMA public;", b"SET transaction_timeout = 0;")

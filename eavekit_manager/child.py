@@ -1,5 +1,6 @@
 """另开的进程，坏插件弄不垮守着的那个：check 试装配，upgrade 升级数据库，serve 提供服务，closed 只回一页“暂时关着”。"""
 
+import asyncio
 import hmac
 import json
 import os
@@ -7,15 +8,17 @@ import re
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 from importlib import metadata
 from pathlib import Path
 from typing import Any
 
 from eavekit import PROTOCOL, VERSION, KitError
+from sqlalchemy import event
 
 from .live import load, mode
 from .site import HEALTH, site
-from .store import Store
+from .store import Store, read
 
 
 def healthy(app: Any, number: int, store: Store, mark: str = "", must: tuple[str, ...] = (), kit: Any = None, probe: str = "") -> Any:
@@ -49,12 +52,45 @@ def healthy(app: Any, number: int, store: Store, mark: str = "", must: tuple[str
     return wrapped
 
 
+def leaving_polls(app: Any, polls: Sequence[str], leaving: asyncio.Event) -> Any:
+    """包在应用外面：服务要停的时候，挂着等消息的长连接马上回 503，不等它自己到点。不然每次停都要陪它等满 10 秒。
+
+    polls 是插件写明的那几个地址，不含站点加的前缀。已经开始回答的让它答完。"""
+    ends = tuple(polls)
+
+    async def wrapped(scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or not ends or not scope["path"].endswith(ends):
+            return await app(scope, receive, send)
+        begun = False
+
+        async def told(message: Any) -> None:
+            nonlocal begun
+            begun = True
+            await send(message)
+
+        run, out = asyncio.ensure_future(app(scope, receive, told)), asyncio.ensure_future(leaving.wait())
+        try:
+            await asyncio.wait({run, out}, return_when=asyncio.FIRST_COMPLETED)
+            if not run.done() and not begun:
+                run.cancel()
+                await asyncio.wait({run})
+                if not begun:
+                    await send({"type": "http.response.start", "status": 503, "headers": [(b"retry-after", b"1"), (b"cache-control", b"no-store")]})
+                    return await send({"type": "http.response.body", "body": b""})
+            await run
+        finally:
+            out.cancel()
+            run.cancel()
+
+    return wrapped
+
+
 async def closed(scope: Any, receive: Any, send: Any) -> None:
     """不能跳过的坏了，又退不回去：只说一声关着，不让请求一直挂着。"""
     if scope["type"] == "http":
         head = [(b"content-type", b"text/plain; charset=utf-8"), (b"cache-control", b"no-store"), (b"retry-after", b"60")]
         await send({"type": "http.response.start", "status": 503, "headers": head})
-        await send({"type": "http.response.body", "body": "后台暂时关着。原因和修法在服务器的日志里。".encode()})
+        await send({"type": "http.response.body", "body": "后台暂时不可用。原因和处理方法请查看服务器日志。".encode()})
 
 
 def describe(kit: Any) -> dict[str, Any]:
@@ -91,7 +127,7 @@ def no_room(kit: Any, now: dict[str, Any], new: dict[str, Any]) -> dict[str, str
                 f.write(b"ok")
                 f.flush()
         except Exception as e:  # 站点自己写的函数，抛什么都可能，原话给站长看
-            out[p.name] = f"没有地方放文件：{e}"
+            out[p.name] = f"文件目录不可用：{e}"
             continue
         if fresh:
             try:
@@ -99,6 +135,26 @@ def no_room(kit: Any, now: dict[str, Any], new: dict[str, Any]) -> dict[str, str
             except OSError:
                 pass  # 以前装过，里面有东西
     return out
+
+
+def patient(engine: Any, most: str = "2s") -> list[bool]:
+    """服务开着时改表，等锁最多等这么久：等着的时候，后台读写这张表的也得跟着排队。等不到就在返回的列表里记一笔，由安装的一方停下服务再做。"""
+    busy: list[bool] = []
+
+    @event.listens_for(engine, "connect")
+    def limit(conn: Any, _: Any) -> None:
+        if engine.dialect.name == "postgresql":
+            with conn.cursor() as c:
+                c.execute(f"SET lock_timeout = '{most}'")
+            conn.commit()
+
+    @event.listens_for(engine, "handle_error")
+    def note(ctx: Any) -> None:
+        e = ctx.original_exception
+        if getattr(e, "sqlstate", "") == "55P03" or engine.dialect.name == "sqlite" and "locked" in str(e):
+            busy.append(True)
+
+    return busy
 
 
 def main() -> None:
@@ -118,16 +174,29 @@ def main() -> None:
         told["broken"] |= no_room(kit, store.generation(), store.generation(number))
         print(json.dumps(told))
     elif what == "upgrade":
+        engine, busy = here.owner_engine(), []
+        if read(root / "changing.json", {}).get("step") == "before":  # 服务还开着
+            busy = patient(engine)
         try:
-            kit.prepare(engine=here.owner_engine())
-        except KitError as e:
-            if not kit.broken or e.plugin:  # 有的没升成，别的升好了：是谁写在下面，由安装的一方决定退不退
+            kit.prepare(engine=engine)
+        except Exception as e:
+            if busy:
+                return print(json.dumps({"broken": {}, "busy": True}))
+            if not isinstance(e, KitError) or not kit.broken or e.plugin:  # 有的没升成，别的升好了：是谁写在下面，由安装的一方决定退不退
                 raise
         print(json.dumps({"broken": {n: b.why for n, b in kit.broken.items()}}))
     else:
         kit.check()
-        uvicorn.run(healthy(here.make_app(kit), number, store, sys.argv[6], tuple(filter(None, sys.argv[7].split(","))), kit, os.environ.get("EAVEKIT_PROBE", "")),
-                    fd=int(sys.argv[5]), log_level="warning", timeout_graceful_shutdown=10, lifespan="on")
+        leaving = asyncio.Event()
+
+        class Server(uvicorn.Server):
+            def handle_exit(self, *what: Any) -> None:
+                leaving.set()  # 服务自己每 0.1 秒醒一次，等着的马上就知道
+                super().handle_exit(*what)
+
+        app = leaving_polls(here.make_app(kit), kit.polls, leaving)
+        app = healthy(app, number, store, sys.argv[6], tuple(filter(None, sys.argv[7].split(","))), kit, os.environ.get("EAVEKIT_PROBE", ""))
+        Server(uvicorn.Config(app, fd=int(sys.argv[5]), log_level="warning", timeout_graceful_shutdown=10, lifespan="on")).run()
 
 
 if __name__ == "__main__":

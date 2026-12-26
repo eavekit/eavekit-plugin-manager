@@ -50,7 +50,7 @@ def load(store: Store, number: int | None = None) -> list[Plugin]:
         try:
             ours = framework_want(told)
             if ours and not wants.parse(ours).allows(VERSION) and which.get("force") != f"{which['version']}@{VERSION}":
-                raise KitError(f"插件 {name} 要框架 {ours.removeprefix(FRAMEWORK).strip()}，这里是 {VERSION}", name)
+                raise KitError(f"插件 {name} 需要框架 {ours.removeprefix(FRAMEWORK).strip()}，当前为 {VERSION}", name)
             module, _, kind = told["module"].partition(":")
             plugin = getattr(importlib.import_module(module), kind)()
             if (plugin.name, plugin.version) != (name, which["version"]):
@@ -143,13 +143,13 @@ class LiveKit(Kit):
         """不提交。"""
         plugin = next((p for p in self.plugins if p.name == name), None)
         if plugin is None:
-            raise HTTPException(404, "没有装这个插件")
+            raise HTTPException(404, "插件未安装")
         if name in self.fixed:
-            raise HTTPException(422, "这个插件关了，后台就没法用了，不能关")
+            raise HTTPException(422, "后台必需的插件，不能停用")
         if not on and (users := self.users_of(name)):
-            raise HTTPException(409, f"{'、'.join(users)} 要用它，先关掉那边")
+            raise HTTPException(409, f"{'、'.join(users)} 依赖此插件，请先停用这些插件")
         if on and (lack := self.lacks(plugin)):
-            raise HTTPException(409, f"它要用 {'、'.join(lack)}，先打开那边")
+            raise HTTPException(409, f"此插件依赖 {'、'.join(lack)}，请先启用")
         put = update(switches).where(switches.c.name == name).values(on=on)
         if not db.execute(put).rowcount:
             try:
@@ -167,7 +167,7 @@ class LiveKit(Kit):
     def router(self) -> APIRouter:
         def gate(asked: HTTPConnection) -> None:
             if not self.is_on(self._homes[asked.scope["endpoint"]]):
-                raise HTTPException(503, "这个功能已停用")
+                raise HTTPException(503, "此功能已停用")
 
         out = APIRouter()
         out.include_router(super().router(), dependencies=[Depends(gate)])

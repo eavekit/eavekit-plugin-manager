@@ -55,7 +55,7 @@ test('先看单子，等算好的是自己要的那张', async () => {
 test('安装的一方是旧的，只认第一个，就不让一起装', async () => {
   const more = [{ name: 'm', version: '0.1.0', source: 'main' }], ask = { name: 'n', version: '0.1.0', source: 'main', more }
   const from = got => createManager({ api: { post: async () => ({ id: 'p1' }), get: async () => ({ id: 'p1', ...got }) } }).plan(ask)
-  assert.match((await from({ state: 'ready' })).why, /先更新站点/)
+  assert.match((await from({ state: 'ready' })).why, /更新站点后才能批量安装/)
   assert.equal((await from({ state: 'ready', more })).state, 'ready')
   assert.equal((await from({ state: 'refused', why: '不合' })).why, '不合')
 })
@@ -78,7 +78,7 @@ test('翻页，少了就停在最后一页', () => {
 test('装着的没写能力也能找', () => {
   assert.deepEqual(search([{ name: 'mail', title: '邮件', about: '寄信', tags: ['通知'] }, { name: 'notes', title: '便签', about: '' }], '通知').map(p => p.name), ['mail'])
 })
-test('加来源要验证，贴链接先看单子', async () => {
+test('添加来源要验证，贴链接先看单子', async () => {
   const asked = [], says = []
   let verified = false
   const api = {
@@ -91,7 +91,7 @@ test('加来源要验证，贴链接先看单子', async () => {
   assert.equal((await manager.addSource({ name: '远处', url: 'https://a.example', key: 'k' })).state, 'done')
   await manager.turnSource('远处', false)
   await manager.removeAuthor({ name: '某人', mark: 'ab' })
-  assert.deepEqual(says, ['加来源 远处'])
+  assert.deepEqual(says, ['添加来源 远处'])
   assert.deepEqual(asked.slice(2).map(x => x[0]), [`/manager/sources/${encodeURIComponent('远处')}/off`, '/manager/authors/ab/remove'])
 })
 test('换线路、测线路不用验证身份', async () => {
@@ -101,4 +101,10 @@ test('换线路、测线路不用验证身份', async () => {
   assert.equal((await manager.line('gh-proxy.com')).state, 'done')
   await manager.testLines()
   assert.deepEqual(asked, [['/manager/line', { mirror: 'gh-proxy.com' }], ['/manager/line/test', undefined]])
+})
+test('做到哪一步，边等边说', async () => {
+  const states = [{ id: 'old', state: 'done' }, { id: 'x', state: 'working', step: 'backup' }, { id: 'x', state: 'working', step: 'restart' }, { id: 'x', state: 'done' }], seen = []
+  const api = { post: async () => ({ id: 'x' }), get: async () => ({ last: states.shift() }) }
+  await createManager({ api }, { wait: async () => {} }).install({ id: 'p', items: [] }, x => seen.push(x.step))
+  assert.deepEqual(seen, ['backup', 'restart'])
 })

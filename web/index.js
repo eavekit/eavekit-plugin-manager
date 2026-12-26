@@ -15,24 +15,26 @@ export const createManager = (host, { wait = sleep } = {}) => {
     }
   }
   // 等安装的一方做完，中间服务会重启几秒，连不上就接着等
-  const settled = async id => {
-    for (let n = 0; n < 600; n++) {
-      await wait(1000)
+  // seen 每次看到还没做完时调，last.step 是做到哪一步，last.usual 是上次各步用了几秒
+  const settled = async (id, seen) => {
+    for (let n = 0; n < 1200; n++) {
+      await wait(500)
       try {
         const { last } = await api.get('/manager')
         if (last.id === id && last.state !== 'working') return last
+        if (last.id === id) seen?.(last)
       } catch (e) { if (e.status && ![502, 503, 504].includes(e.status)) throw e }
     }
-    throw new Error('等了很久还没有结果，去看安装那一方的日志')
+    throw new Error('等待超时，请查看安装程序的日志')
   }
   // 单子由安装的一方算，等到自己要的那张
   const planned = async ({ id }) => {
-    for (let n = 0; n < 400; n++) {
+    for (let n = 0; n < 700; n++) {
       const got = await api.get('/manager/plan')
       if (got.id === id) return got
-      await wait(500)
+      await wait(300)
     }
-    throw new Error('等了很久没有算出来，去看安装那一方的日志')
+    throw new Error('检查超时，请查看安装程序的日志')
   }
   const change = async (what, path, body) => settled((await sure(what, () => api.post(path, body))).id)
   return {
@@ -44,21 +46,21 @@ export const createManager = (host, { wait = sleep } = {}) => {
     plan: async ({ name, version, source, force = false, more = [] }) => {
       const got = await planned(await api.post('/manager/plan', { name, version, source, force, more }))
       // 安装的一方用镜像里自带的那份，可能比页面旧，只认得第一个
-      return got.state === 'ready' && (got.more?.length ?? 0) < more.length ? { ...got, state: 'refused', why: '要先更新站点，才能几个一起装。现在可以一个一个装' } : got
+      return got.state === 'ready' && (got.more?.length ?? 0) < more.length ? { ...got, state: 'refused', why: '更新站点后才能批量安装，目前请逐个安装' } : got
     },
     // 贴一个链接，也是先看单子。作者没登记过时 state 是 refused，author 里是他的公钥和指纹
     link: async url => planned(await api.post('/manager/link', { url })),
-    addSource: ({ name, url, key }) => change(`加来源 ${name}`, '/manager/sources', { name, url, key }),
-    turnSource: (name, on, title = name) => change(`${on ? '打开' : '停用'}来源 ${title}`, `/manager/sources/${encodeURIComponent(name)}/${on ? 'on' : 'off'}`),
-    removeSource: name => change(`去掉来源 ${name}`, `/manager/sources/${encodeURIComponent(name)}/remove`),
-    addAuthor: ({ name, key }) => change(`登记作者 ${name}`, '/manager/authors', { name, key }),
-    removeAuthor: ({ name, mark }) => change(`不再认作者 ${name}`, `/manager/authors/${mark}/remove`),
+    addSource: ({ name, url, key }) => change(`添加来源 ${name}`, '/manager/sources', { name, url, key }),
+    turnSource: (name, on, title = name) => change(`${on ? '启用' : '停用'}来源 ${title}`, `/manager/sources/${encodeURIComponent(name)}/${on ? 'on' : 'off'}`),
+    removeSource: name => change(`移除来源 ${name}`, `/manager/sources/${encodeURIComponent(name)}/remove`),
+    addAuthor: ({ name, key }) => change(`信任作者 ${name}`, '/manager/authors', { name, key }),
+    removeAuthor: ({ name, mark }) => change(`取消信任作者 ${name}`, `/manager/authors/${mark}/remove`),
     // GitHub 走哪条线路：auto、direct 或镜像的代号。换不了装的是什么，不用验证身份
     line: mirror => change('', '/manager/line', { mirror }),
     testLines: () => change('', '/manager/line/test'),
     // 照看过的那张单子装，单子变了会拒绝
-    install: async plan => settled((await sure(`安装 ${plan.items.map(x => `${x.title} ${x.version}`).join('、')}`, () => api.post('/manager/install', { plan: plan.id }))).id),
-    remove: async (name, title = name, also = []) => settled((await sure(`卸掉 ${[title, ...also].join('、')}`, () => api.post(`/manager/${name}/remove`, { also }))).id)
+    install: async (plan, seen) => settled((await sure(`安装 ${plan.items.map(x => `${x.title} ${x.version}`).join('、')}`, () => api.post('/manager/install', { plan: plan.id }))).id, seen),
+    remove: async (name, title = name, also = [], seen) => settled((await sure(`卸载 ${[title, ...also].join('、')}`, () => api.post(`/manager/${name}/remove`, { also }))).id, seen)
   }
 }
 
