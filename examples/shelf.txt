@@ -1,0 +1,2 @@
+# 官方来源放哪些插件，一行一个仓库。站点自带的不用写，它们跟着站点一起更新
+eavekit/eavekit-plugin-notes

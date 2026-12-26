@@ -1,0 +1,635 @@
+"""安装的一方：核对 → 装到新文件夹 → 用新的一代试装配 → 请守着的停下 → 备份 → 升级数据库 → 请它起新的。哪一步不行就退回旧的一代。
+
+能改表结构的数据库账号、来源的地址和公钥只有它有。它不收网络请求，只看后台留的条子，签名由它自己核对，后台说的不算。
+
+做到哪一步先记进 changing.json 再做。随时断电，下次开机照它收拾：没对外开过的就退回去；开过的只往前走，不能拿旧备份盖掉新写的数据。
+开没开过，由服务在放进第一个请求之前记到盘上，见 child.healthy。
+"""
+
+import fcntl
+import hashlib
+import json
+import logging
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from eavekit import icon, wants, written
+from packaging.version import Version
+
+from . import shots
+from .boot import CORE, built_in, usable
+from .bundle import FRAMEWORK, NAME, VERSION, Refused, Source, about, fetch, fetch_bundle, fits, taken
+from .runner import BOOT
+from .shops import CALLED, LINK, Shops, Stranger, is_key, mark
+from .site import site
+from .solve import SITE, Item, move_framework, solve, unused
+from .store import FRESH, MANY, Store, drop, read, read_slip, write
+
+log = logging.getLogger("eavekit.installer")
+SHOPS = ("source-add", "source-on", "source-off", "source-drop", "author-add", "author-drop")  # 改从哪里装，不动插件
+LINES = ("line", "line-test")  # 换线路、测线路，别的都不动
+OURS = (FRAMEWORK, "eavekit/eavekit-plugin-manager")  # 换个名字、照抄项目名的也不行
+LOOK = 60  # 看一遍在后台加的来源，一共最多花这么多秒
+STUCK = "服务停不下来，没有动数据库。要人来看"
+
+
+class Installer:
+    def __init__(self, module: str, root: Path, sources: Sequence[Source], wait: float = 120, get: Callable[..., bytes] = fetch,
+                 prefer: Mapping[str, str] | None = None, an_hour: int = 12, lines: str = "") -> None:
+        """prefer 是同一个项目几家来源都有时用哪一家：{项目名: 来源名}。an_hour 是一小时最多真的动手几次：
+        网页要是被攻破，反复装卸签过名的插件，也不能一直让服务停着、把备份塞满硬盘。lines 是线路清单的网址，不写就用自带的。"""
+        self.module, self.root, self.store, self.wait, self.get = module, root, Store(root), wait, get
+        self.shops = Shops(root, sources, lines=lines)
+        self.sources = self.shops.written  # 配置文件里的
+        self.site, self.prefer, self.an_hour = site(module), dict(prefer or {}), an_hour
+        self._seen: dict[str, Any] = {}  # 现在这一代试装配出来的样子
+        self.done = threading.Event()
+        self.store.make()
+        self.half_file = root / "changing.json"
+        self._lock = (root / ".lock").open("w")
+        try:
+            fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise SystemExit(f"{root} 已经有一个安装的程序在用") from None
+
+    # ---------------- 另开的进程，和守着服务的一方 ----------------
+
+    def _child(self, what: str, number: int) -> subprocess.CompletedProcess:
+        """check 和 upgrade 要引用插件的代码。站点模块写了 run_child(what, number) 的由它去跑，例如放进一个不联网、看不到备份的容器。"""
+        if run := getattr(self.site, "run_child", None):
+            return run(what, number)
+        return subprocess.run([sys.executable, BOOT, what, self.module, str(self.root), str(number)], capture_output=True, text=True, timeout=1800)
+
+    def _want(self, run: int | None, mark: str = "", must: Sequence[str] = (), shut: bool = False) -> str:
+        """请守着的起第几代，或者停下，等它做完，返回它说的 up、failed、stopped，没回音是空的。
+
+        must 里有一个没启动就算没起来；shut 是停下以后门上留一句“暂时关着”。"""
+        slip = f"{time.time_ns()}"
+        write(self.root / "want.json", {"id": slip, "run": run, "mark": mark, "must": ",".join(must), "shut": shut})
+        until = time.monotonic() + self.wait
+        while time.monotonic() < until and not self.done.is_set():
+            if (got := read_slip(self.store.slips / "runner.json")).get("id") == slip:
+                return str(got.get("state"))
+            time.sleep(0.1)
+        return ""
+
+    def _is_up(self, number: int) -> bool:
+        """守着的说它正开着这一代。"""
+        want, got = read(self.root / "want.json", {}), read_slip(self.store.slips / "runner.json")
+        return want.get("run") == number and got.get("id") == want.get("id") and got.get("state") == "up"
+
+    # ---------------- 来源 ----------------
+
+    def _index(self, source: Source, until: float = 0) -> dict[str, Any]:
+        if source.name == LINK:
+            return self.shops.pasted()
+        file = self.root / "serials.json"
+        serials = read(file, {})
+        listed = self.shops.listing(source, serials.get(source.name, 0), self.get, until)
+        write(file, {**serials, source.name: listed["serial"]})
+        return listed
+
+    def _offers(self) -> tuple[list[Item], dict[str, str]]:
+        """各个来源里有什么，和哪些来源没看成、为什么。"""
+        out, bad, until = [], {}, time.monotonic() + LOOK
+        for name, source in self.shops.live().items():
+            try:
+                rows = self._index(source, until)["plugins"]
+                for r in rows:
+                    if name in self.sources or r["name"] not in CORE and r["project"] not in OURS:  # 框架和插件管理自己只认配置文件里的来源
+                        out.append(Item.of(r, name, source.called, r.get("by", "") if name == LINK else source.key))
+            except Refused as e:
+                bad[name] = str(e)
+            except Exception:
+                log.exception("看来源 %s 时出错", name)
+                bad[name] = f"来源 {source.called} 没有看成，原因在日志里"
+        return out, bad
+
+    def _other_hand(self, x: Item, now: Mapping[str, Mapping[str, Any]]) -> bool:
+        """装着的是别人签的：链接和后台加的来源，换了作者就不算新版。配置文件里的来源换公钥，是站长在服务器上换的，照旧算。"""
+        mine = now.get(x.name, {})
+        return mine.get("source") == x.source and x.source not in self.sources and mine.get("by") != x.by
+
+    def _refresh_after(self) -> None:
+        """事情已经做完了，顺便再看一遍。看的时候出错，不算那件事没成。"""
+        try:
+            self.refresh()
+        except Exception:
+            log.exception("做完以后再看来源时出错")
+
+    def refresh(self) -> None:
+        """看一遍各个来源有什么，写给后台看，后台自己不连外面。每个插件只留最新的五版。"""
+        self.shops.roads.look()
+        late = self.shops.renew(self.store.generation())
+        offers, bad = self._offers()
+        self.shops.saw(self.shops.live().keys() - bad.keys() - {LINK})
+        self._look()
+        now = self.store.generation()
+        mine = {n for n, x in now.items() if x["source"] == LINK}
+        # 贴过没装的、换了作者的，不列出来
+        offers = [x for x in offers if (x.source != LINK or x.name in mine) and not self._other_hand(x, now)]
+        rows, pictures = [], {}
+        for source, name in sorted({(x.source, x.name) for x in offers}):
+            mine = sorted((x for x in offers if (x.source, x.name) == (source, name)), key=lambda x: Version(x.version), reverse=True)
+            for x in mine[:5]:
+                hard, soft = self._problems(x)
+                if x.name in CORE and not usable(x.name, x.version) and x.version != built_in(x.name):
+                    hard.append(f"镜像里自带的是 {built_in(x.name)}，差得太多或更旧，要换就换镜像")
+                ours = next((w for w in map(wants.parse, x.depends) if w.project == FRAMEWORK), None)
+                if ours and not ours.allows(self._seen["framework"]) and not any(ours.allows(y.version) for y in offers if y.key == FRAMEWORK and usable(y.name, y.version)):
+                    soft.append(f"它要框架 {str(ours).removeprefix(FRAMEWORK).strip()}，这里是 {self._seen['framework']}")
+                keep = ("name", "version", "title", "about", "notes", "project", "essential", "depends", "suggests", "needs", "uses", "provides")
+                mark, drawn = x.row.get("tags", ()), x.row.get("icon", "")  # 以前的来源没有这两项
+                shown = {"tags": [] if written.bad_tags(mark) else list(mark), "icon": icon.clean(drawn) if isinstance(drawn, str) else ""}
+                if x is mine[0]:  # 截图只放最新一版的
+                    pictures |= dict.fromkeys(shots.listed(x.row), source)
+                    shown["shots"] = shots.listed(x.row)
+                rows.append({**{k: x.row[k] for k in keep}, **shown, "source": source, "problems": hard, "versions": soft})
+        # 先把清单写出来，图慢慢取，取完再补上。drawing 是还有图在路上
+        told = {"at": time.time(), "bad": [*bad.values(), *late], "sources": self.shops.told(bad), "authors": self.shops.authors()}
+        for more in (True, False):
+            have = {f.name for f in self._shots_home().iterdir()} if more else self._shots(pictures)
+            if more and pictures.keys() <= have:
+                continue
+            shown = [{**r, "shots": [x for x in r.get("shots", ()) if x in have]} for r in rows]
+            write(self.root / "available.json", {**told, "plugins": shown, "drawing": more})
+
+    def _shots_home(self) -> Path:
+        (home := self.root / "shots").mkdir(exist_ok=True)
+        return home
+
+    def _shots(self, wanted: Mapping[str, str]) -> set[str]:
+        """把截图取回来，后台给浏览器看。wanted 是 {名字: 从哪个来源}，同一家的挨在一起。取不到就没有图，不算错。返回手里有的。"""
+        home, live = self._shots_home(), self.shops.live()
+        for f in home.iterdir():
+            if f.name not in wanted:
+                f.unlink()
+        todo: dict[str, list[str]] = {}
+        for name, source in wanted.items():
+            if source in live and not (home / name).exists():
+                todo.setdefault(source, []).append(name)
+        for source, names in todo.items():
+            until = time.monotonic() + LOOK / len(todo)  # 每家分到一样多，一家再慢，别家的图也取得到。没来得及的下次再取
+            for name in names:
+                if time.monotonic() > until:
+                    break
+                def one(get: Callable[[str], bytes], name=name, url=live[source].url) -> bytes:
+                    if not shots.right(name, data := get(f"{url}/shots/{name}")):
+                        raise Refused("图和名字对不上")
+                    return data
+
+                try:
+                    data = self.shops.through(one, live[source], self.get, until, shots.EACH)
+                except (OSError, Refused) as e:
+                    log.info("没有取到截图 %s：%s", name, e)
+                    continue
+                (half := home / f".{name}").write_bytes(data)
+                half.replace(home / name)
+        return {f.name for f in home.iterdir()}
+
+    def _problems(self, x: Item) -> tuple[list[str], list[str]]:
+        hard, soft = fits(x.row, self._seen["protocol"])
+        least = read(self.root / "one_way.json", {}).get(x.name)
+        if least and Version(x.version) < Version(least):
+            hard.append(f"{least} 改过数据表，不能直接退回这一版，要从那时的备份恢复")
+        return hard, soft
+
+    # ---------------- 先算清楚要动哪些 ----------------
+
+    def _look(self) -> dict[str, Any]:
+        """现在这一代的样子：装着哪些、用着哪一版框架、哪些没启动。"""
+        self._seen = self._check(self.store.current)
+        return self._seen
+
+    def _have(self, now: Mapping[str, Any], got: Mapping[str, Any]) -> list[Item]:
+        """装着的，框架和站点自己带的也在内。"""
+        mine = {n: x for n, x in now.items() if n not in CORE or usable(n, x["version"])}  # 镜像已经更新过它的，不算
+        out = []
+        for p in got["plugins"]:
+            if (n := p["name"]) in mine:
+                told = self.store.about(n, mine[n])
+                p = {**p, "requires": told["requires"], "protocol": told["protocol"]}
+            out.append(Item.of(p, mine[n]["source"], self.shops.called(mine[n]["source"])) if n in mine else Item.of(p, SITE))
+        return [*out, Item("eavekit", got["framework"], mine["eavekit"]["source"] if "eavekit" in mine else SITE, "屋檐框架", FRAMEWORK, essential=True)]
+
+    def _wanted(self, one: Mapping[str, Any], offers: Sequence[Item], bad: Mapping[str, str], now: Mapping[str, Mapping[str, Any]], have: Sequence[Item]) -> Item:
+        """点名要的这一版，来源里有没有、能不能从这里换。"""
+        name = one["name"]
+        target = next((x for x in offers if (x.name, x.version, x.source) == (name, one["version"], one["source"])), None)
+        if target is None:
+            raise Refused(f"来源 {self.shops.called(one['source'])} 里没有 {name} {one['version']}" + (f"（{'；'.join(bad.values())}）" if bad else ""))
+        if self._other_hand(target, now):
+            raise Refused(f"装着的 {target.called} 不是这个人签的，要换先卸掉")
+        there = next((x for x in have if x.name == name), None)
+        if name in CORE and not usable(name, target.version):
+            raise Refused(f"镜像里自带的是 {built_in(name)}，后台只能换成同一个小版本里更新的，要换别的就换镜像")
+        if there and there.source not in (target.source, SITE):
+            raise Refused(f"{name} 是从 {there.shop} 装的，要换来源先卸掉")
+        if name not in CORE and (there and there.source == SITE or name not in now and taken(f"eavekit_{name}")):
+            raise Refused(f"{name} 是自带的，要更新就更新站点")
+        return target
+
+    def _group(self, ask: Mapping[str, Any]) -> dict[str, Any]:
+        """要装的整组，写成给人看的单子。digest 是它的指纹：确认的是哪一张，动手前就要还是那一张。ask 的 more 是一起点的另外几个。"""
+        now, got = self.store.generation(), self._look()
+        (offers, bad), have, asked = self._offers(), self._have(now, got), [ask, *ask.get("more", ())]
+        target, *more = (self._wanted(one, offers, bad, now, have) for one in asked)
+        if more and {x.name for x in (target, *more)} & {*CORE}:
+            raise Refused("框架和插件管理要单独更新")
+        if min(len({x.name for x in (target, *more)}), len({x.key for x in (target, *more)})) < len(asked):
+            raise Refused("同一个插件只能选一个")
+        offers = [x for x in offers if not self._other_hand(x, now)]
+        # 贴过没装的，不会被别的插件顺带装上
+        offers = [x for x in offers if x.source != LINK or x in (target, *more) or now.get(x.name, {}).get("source") == LINK]
+        hard, soft = self._problems(target)
+        if more:  # 几个一起时说清是哪一个。对不上的不能混在一堆里强制，要单独装
+            hard, soft = [f"{x.called}：{why}" for x in (target, *more) for why in sum(self._problems(x), [])], []
+        if hard or soft and not ask.get("force"):
+            raise Refused("；".join([*hard, *soft]))
+        if target.key == FRAMEWORK:
+            plan = move_framework(target, have, offers, got["replace"], got["broken"])
+        else:
+            plan = solve(target, have, offers, got["replace"], self.prefer, bool(ask.get("force")), got["protocol"], more)
+        if ask.get("force"):  # 强制的是哪几条，也写进单子
+            soft += _loose(target, have, plan, got["replace"])
+        old = {x.name: x for x in have}
+        items = []
+        for x, why in plan.items:
+            before = old.get(x.name)
+            items.append({
+                "name": x.name, "title": x.called, "by": x.by, "version": x.version, "from": before.version if before else "", "source": x.source, "sha256": x.row["sha256"],
+                "project": x.project, "about": x.row["about"], "notes": x.row["notes"], "why": why, "essential": x.essential,
+                "now_essential": bool(x.essential and before and not before.essential),
+            })
+        framework = next((x.version for x, _ in plan.items if x.key == FRAMEWORK), got["framework"])
+        out = {"items": items, "suggests": plan.suggests, "versions": soft, "framework": framework, "generation": self.store.current}
+        out |= {"unsure": [old[n].called for n in plan.unsure]}
+        out["stops"] = [{"name": n, "title": old[n].called, "why": why, "because": because} for n, (why, because) in plan.stops.items()]
+        opens = [{"name": n, "title": old[n].called} for n in _asleep(plan, have, got["off"], got["replace"])]
+        # 先打开哪些不算进指纹：确认以后后台就把它们打开了，再算一遍自然没有了
+        return {**out, "opens": opens, "digest": hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()}
+
+    def plan(self, ask: Mapping[str, Any]) -> None:
+        what, more = {k: ask[k] for k in ("id", "name", "version", "source", "force", "more")}, {}
+        try:
+            if ask["do"] == "link":  # 先取下来核对，后面和从来源装一样
+                got = self.shops.paste(ask["url"], have=self.store.generation())
+                what |= {"name": got["name"], "version": got["version"], "source": LINK}
+                more = {"by": self.shops.who(got["by"]), "able": {k: got.get(k, []) for k in ("provides", "needs", "uses")}}
+            out = {**self._group({**ask, **what}), **more, "state": "ready"}
+        except Stranger as e:
+            out = {"state": "refused", "why": str(e), "author": {"key": e.key, "mark": mark(e.key)}}
+        except (Refused, OSError, subprocess.TimeoutExpired) as e:
+            out = {"state": "refused", "why": str(e)}
+        except Exception as e:
+            log.exception("算要装哪些时出错")
+            out = {"state": "refused", "why": f"出了意外：{type(e).__name__}，原因在日志里"}
+        write(self.root / "plan.json", {**what, **out})
+
+    # ---------------- 换一代 ----------------
+
+    def _next(self, ask: Mapping[str, Any]) -> tuple[dict[str, dict[str, Any]], set[str]]:
+        """换成什么样：下载、核对、解开，返回新的一代，和事先说好会停的插件。"""
+        now = self.store.generation()
+        if ask["do"] == "remove":
+            if ask["name"] not in now:
+                raise Refused(f"没有在后台装过 {ask['name']}")
+            got = self._look()
+            lone = unused(ask["name"], self._have(now, got), [n for n, x in now.items() if x.get("auto")], got["replace"])
+            if set(ask["also"]) - set(lone):
+                raise Refused("一起清的那几个现在有人用，再看一遍")
+            return {k: v for k, v in now.items() if k != ask["name"] and k not in ask["also"]}, set()
+        group = self._group(ask)
+        if group["digest"] != ask["digest"]:
+            raise Refused("来源或装着的插件变了，和你确认的那张单子不一样，再看一遍")
+        out, listed, asked = dict(now), {}, {ask["name"], *(x["name"] for x in ask["more"])}
+        for x in group["items"]:
+            source = self.shops.live()[x["source"]]
+            listed.setdefault(source.name, self._index(source))
+            which = source, listed[source.name], x["name"], x["version"]
+            data = self.shops.through(lambda get, which=which: fetch_bundle(*which, get), source, self.get)
+            told = about(data)
+            if x["name"] not in now and x["name"] not in CORE and taken(told["module"]):
+                raise Refused(f"{x['name']} 是自带的，要更新就更新站点")
+            which = {"version": x["version"], "source": source.name, "sha256": x["sha256"], "by": x["by"]}
+            self.store.unpack(x["name"], which, data)
+            mine = x["name"] in asked
+            auto = not mine and (x["name"] not in now or bool(now[x["name"]].get("auto")))
+            out[x["name"]] = {**which, "auto": auto, **({"force": f"{x['version']}@{group['framework']}"} if mine and group["versions"] else {})}
+        return out, {x["name"] for x in group["stops"]}
+
+    def _check(self, number: int) -> dict[str, Any]:
+        """试装配，返回要不要改表、哪些步骤旧版受不了、哪些没启动。"""
+        tried = self._child("check", number)
+        if tried.returncode:
+            raise Refused(f"和现在的插件装不到一起：{_last(tried.stderr)}")
+        return json.loads(tried.stdout.strip().splitlines()[-1])
+
+    def change(self, ask: dict[str, Any]) -> None:
+        what = {k: ask.get(k) for k in ("id", "do", "name", "version")} | {"more": [x["name"] for x in ask.get("more", ())]}
+        try:
+            times = self._not_too_often()
+            # 原来就坏着的不算：试装配看得出来的，和正跑着的服务说没启动的
+            old = {*self._look()["broken"], *map(str, read_slip(self.store.slips / "runner.json").get("broken") or [])}
+            after, stops = self._next(ask)
+            new = self.store.add(after)
+            got = self._check(new)
+            called = {p["name"]: p["title"] or p["name"] for p in got["plugins"]}
+            if worse := [f"{called.get(n, n)}：{why}" for n, why in got["broken"].items() if n not in old and n not in stops]:  # 事先说好会停的也不算
+                raise Refused("；".join(worse))
+        except (Refused, OSError, subprocess.TimeoutExpired) as e:
+            log.warning("没装：%s", e)
+            return self.store.tell(**what, state="refused", why=str(e), at=int(time.time()))
+        write(self.root / "times.json", [*times, time.time()])
+        now = self.store.generation()
+        fresh = {n for n, x in after.items() if now.get(n) != x}
+        # 换之前好好的，换完也要都起来：更新一个，不能把用它的弄坏了还说装好了
+        must = sorted(fresh | {p["name"] for p in got["plugins"] if p["name"] not in old | stops})
+        self._switch({**what, "old": self.store.current, "new": new, "one_way": got["one_way"], "must": must})
+
+    def _shop(self, ask: Mapping[str, Any]) -> None:
+        """改从哪里装，插件不动。"""
+        what = {k: ask[k] for k in ("id", "do", "name", "version")}
+        try:
+            if ask["do"] in LINES:
+                self.shops.roads.test() if ask["do"] == "line-test" else self.shops.roads.choose(ask["name"])
+                return self.store.tell(**what, state="done", stopped=0, at=int(time.time()))
+            self.shops.change(ask["do"], ask["name"], ask["url"], ask["key"])
+        except Refused as e:
+            return self.store.tell(**what, state="refused", why=str(e), at=int(time.time()))
+        if ask["do"] == "source-drop":  # 以后用这个名字加别的，清单的编号从头来
+            write(self.root / "serials.json", {n: x for n, x in read(self.root / "serials.json", {}).items() if n != ask["name"]})
+        self._refresh_after()
+        self.store.tell(**what, state="done", stopped=0, at=int(time.time()))
+
+    def _not_too_often(self) -> list[float]:
+        """这一小时里动过手的时候。文件坏了就当没有，不能因为它以后什么都装不了。"""
+        now = time.time()
+        try:
+            times = [x for x in read(self.root / "times.json", []) if now - 3600 < x <= now]
+        except (ValueError, TypeError):
+            times = []
+        if len(times) >= self.an_hour:
+            raise Refused(f"一小时里已经动过 {len(times)} 次，{int((times[0] + 3600 - now) / 60) + 1} 分钟以后再来")
+        return times
+
+    def _switch(self, half: dict[str, Any]) -> None:
+        began = time.monotonic()
+        half |= {"step": "stop", "saved": None, "mark": secrets.token_hex(8)}
+        write(self.half_file, half)
+        if self._want(None) != "stopped":
+            return self._back(half, "后台没有停下来")
+        try:
+            half["saved"] = self.site.backup()
+        except Exception as e:
+            log.exception("备份没成")
+            return self._back(half, f"备份没成：{type(e).__name__}")
+        half["step"] = "upgrade"
+        write(self.half_file, half)
+        try:
+            done = self._child("upgrade", half["new"])
+        except subprocess.TimeoutExpired:
+            return self._back(half, "数据库升级太久没做完")
+        if done.returncode:
+            log.error("数据库升级没成：\n%s", done.stderr)
+            return self._back(half, f"数据库升级没成：{_last(done.stderr)}")
+        failed = json.loads(done.stdout.strip().splitlines()[-1])["broken"]
+        if worse := [failed[n] for n in half["must"] if n in failed]:
+            return self._back(half, "；".join(worse))
+        half["step"] = "start"  # 从这里起，新的随时可能已经对外开了
+        write(self.half_file, half)
+        if self._want(half["new"], half["mark"], half["must"]) != "up":
+            why = self.store.failed(half["mark"])
+            return self._back(half, f"装上以后服务起不来：{why}" if why else "装上以后服务起不来，原因在服务的日志里")
+        self._finish(half, stopped=round(time.monotonic() - began, 1))
+
+    def _finish(self, half: dict[str, Any], **more: Any) -> None:
+        """新的起来了，记成现在用的。"""
+        now = self.store.generation(half["new"])
+        if once := {n: now[n]["version"] for n in half["one_way"] if n in now}:
+            write(self.root / "one_way.json", {**read(self.root / "one_way.json", {}), **once})
+        self.store.use(half["new"])
+        self.half_file.unlink()
+        # 以后服务自己重启，偶尔起不来的就跳过，不用再等它们都好
+        write(self.root / "want.json", {**read(self.root / "want.json", {}), "must": ""})
+        self._result(half, state="done", stopped=more.get("stopped", 0), saved=half["saved"])
+        self.store.tidy()
+        self._refresh_after()
+
+    def _back(self, half: dict[str, Any], why: str) -> None:
+        """退回旧的一代。数据库改成旧代码认不得的样子了，就连数据一起退：这时新的还没对外开过，不会丢新写的。
+
+        停不下来、恢复没成、或者新的开过门又起不来的，留着 changing.json，过一会儿再试，这期间不接新的事。"""
+        restored = False
+        if half["step"] == "start" and half["one_way"] and self.store.opened(half["mark"]):
+            log.error("%s。新的已经对外开过，不能拿旧备份盖掉新数据，备份是 %s", why, half["saved"])
+            why = f"{why}。它已经开过门，可能有新数据，所以没有退回，每分钟再试着起一次。要人来看"
+            return self._result(half, state="failed", why=why, back=False, restored=False, saved=half["saved"])
+        if half["step"] in ("upgrade", "start") and half["one_way"]:
+            if self._want(None) != "stopped":
+                log.error("%s。%s", why, STUCK)
+                return self._result(half, state="failed", why=f"{why}。{STUCK}", back=False, restored=False, saved=half["saved"])
+            try:
+                self.site.restore(half["saved"])
+                restored = True
+            except Exception:
+                log.exception("数据库没有恢复回去。修法：查清上面的原因，用备份 %s 恢复，再重启安装的一方", half["saved"])
+                self._want(None, shut=True)
+                return self._result(half, state="failed", why=f"{why}。数据库没有恢复回去，服务先停着", back=False, restored=False, saved=half["saved"])
+        half["step"] = "stop"  # 数据库已经是旧的样子，再断电也不用再恢复一次
+        write(self.half_file, half)
+        fine = self._want(half["old"]) == "up"
+        self.half_file.unlink()
+        log.error("%s，%s", why, "已退回" if fine else "退回以后旧的也没起来，要人来看")
+        self._result(half, state="failed", why=why, back=fine, restored=restored, saved=half["saved"])
+
+    def _result(self, half: dict[str, Any], **more: Any) -> None:
+        if half["do"] != "boot":  # 开机时自己改表的，不是谁点的
+            self.store.tell(**{k: half.get(k) for k in ("id", "do", "name", "version", "more")}, **more, at=int(time.time()))
+
+    # ---------------- 开机和收拾 ----------------
+
+    def recover(self) -> None:
+        """上次换到一半断了，照记下的收拾。"""
+        half = read(self.half_file)
+        if not half:
+            return
+        if self.store.current == half["new"] and half["new"] != half["old"]:
+            return self._finish(half)
+        if half["step"] == "start" and (self._is_up(half["new"]) or self._want(half["new"], half["mark"], half["must"]) == "up"):
+            return self._finish(half)
+        self._back(half, "做到一半断了")
+
+    def begin(self) -> None:
+        if self.half_file.exists():
+            self.recover()
+        elif (last := self.store.told()).get("state") == "working":  # 下载或核对时断了，什么都还没动
+            self.store.tell(**{**last, "state": "failed", "why": "做到一半断了，什么都没有动", "back": True, "restored": False})
+            if read_slip(self.store.job).get("id") == last.get("id"):
+                drop(self.store.job)
+        if self.half_file.exists():
+            return
+        if old := {n: x for n, x in self.store.generation().items() if n in CORE and not usable(n, x["version"])}:
+            log.info("镜像里自带的 %s 已经更新，后台更新过的那份不用了", "、".join(old))
+            self.store.use(self.store.add({n: x for n, x in self.store.generation().items() if n not in old}))
+        now = self.store.current
+        try:
+            got = self._look_or_built_in()
+            now = self.store.current
+        except (Refused, OSError, subprocess.TimeoutExpired) as e:
+            log.error("服务装不起来：%s。多半是站点升级以后，后台装的插件也要更新", e)
+            got = {"pending": False}
+        if got["pending"]:  # 站点自己升级了，表也由这里改，一样先备份
+            self._switch({"id": "", "do": "boot", "name": "", "version": "", "old": now, "new": now, "one_way": got["one_way"], "must": []})
+        elif not self._is_up(now) and self._want(now) != "up":
+            log.error("服务起不来，看它的日志")
+
+    def _look_or_built_in(self) -> dict[str, Any]:
+        """装不起来，又用着后台更新过的框架或插件管理，就换成镜像自带的再试：那份可能是文件坏了。还不行就照原样。"""
+        old = self.store.current
+        try:
+            return self._look()
+        except Refused as e:
+            if not (gone := self.store.built_in(CORE)):
+                raise
+            log.error("服务装不起来：%s。先把后台更新过的 %s 换成镜像里自带的再试", e, "、".join(gone))
+            try:
+                return self._look()
+            except (Refused, OSError, subprocess.TimeoutExpired):
+                self.store.use(old)
+                raise e from None
+
+    def _read(self, file: Path, dos: Sequence[str]) -> tuple[dict[str, Any], str]:
+        """看一张条子，只留认得的几项，每一项都查过写法。返回（条子，哪里不对），看不懂的两样都空。"""
+        got = read_slip(file)
+        slip = got.get("id")
+        if not isinstance(slip, str) or not re.fullmatch(r"[0-9a-f]{16}", slip):
+            return {}, ""
+        do, name, version, source, at = (got.get(k) for k in ("do", "name", "version", "source", "at"))
+        late = "" if isinstance(at, int) and -60 < time.time() - at < FRESH else "确认以后过了太久，再点一次"
+        if do in LINES and do in dos:
+            fine = isinstance(name, str) and re.fullmatch(r"[a-z0-9.-]{0,80}", name)
+            return ({"id": slip, "do": do, "name": name, "version": ""}, late) if fine else ({"id": slip}, "条子写得不对")
+        if do in SHOPS and do in dos or do == "link" and do in dos:
+            url, key = got.get("url", ""), got.get("key", "")
+            fine = isinstance(url, str) and len(url) <= 2000 and (do == "link" or isinstance(name, str) and CALLED.fullmatch(name))
+            if not fine or do in ("source-add", "author-add") and not is_key(key) or not isinstance(key, str):
+                return {"id": slip}, "公钥写得不对" if fine else "条子写得不对"
+            return {"id": slip, "do": do, "name": "" if do == "link" else name, "version": "", "source": "", "force": False, "more": [], "url": url, "key": key}, late
+        digest, also = got.get("digest", ""), got.get("also", [])
+        fine = do in dos and isinstance(name, str) and NAME.fullmatch(name) and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{0,64}", digest)
+        fine = fine and isinstance(also, list) and len(also) < 100 and all(isinstance(x, str) and NAME.fullmatch(x) for x in also)
+        if fine and do == "install":
+            more, live = got.get("more", []), self.shops.live()
+            fine = isinstance(more, list) and len(more) < MANY and not (more and got.get("force")) and all(isinstance(x, dict) and _is_one(x, live) for x in (got, *more))
+        if not fine:
+            return {"id": slip}, "条子写得不对"
+        ask = {"id": slip, "do": do, "name": name, "version": version if do == "install" else "", "source": source}
+        ask |= {"digest": digest, "also": also, "force": got.get("force") is True}
+        ask["more"] = [{k: x[k] for k in ("name", "version", "source")} for x in got.get("more", [])] if do == "install" else []
+        return ask, late
+
+    def _read_job(self) -> dict[str, Any]:
+        """取走确认过的条子。写得不对的，编号认得就说一声，认不得就扔掉。"""
+        if not self.store.job.is_symlink() and not self.store.job.exists():
+            return {}
+        ask, why = self._read(self.store.job, ("install", "remove", *SHOPS, *LINES))
+        if ask:
+            what = {k: ask[k] for k in ("id", "do", "name", "version") if k in ask}
+            self.store.tell(**what, **({"state": "refused", "why": why, "at": int(time.time())} if why else {"state": "working"}))
+        else:
+            log.warning("扔掉一张看不懂的条子")
+        drop(self.store.job)
+        return {} if why else ask
+
+    def step(self) -> None:
+        if self.half_file.exists():
+            return
+        if ask := self._read_job():
+            try:
+                self._shop(ask) if ask["do"] in (*SHOPS, *LINES) else self.change(ask)
+            except Exception as e:
+                log.exception("%s %s 时出错", ask["do"], ask["name"])
+                if self.half_file.exists():
+                    self.recover()
+                else:
+                    what = {k: ask[k] for k in ("id", "do", "name", "version")}
+                    self.store.tell(**what, state="failed", why=f"出了意外：{type(e).__name__}，原因在日志里", back=True, restored=False, at=int(time.time()))
+        if self.store.wish.is_symlink() or self.store.wish.exists():
+            ask, why = self._read(self.store.wish, ("install", "link"))
+            drop(self.store.wish)
+            if ask and not why:
+                self.plan(ask)
+        if self.store.look.is_symlink() or self.store.look.exists():
+            drop(self.store.look)
+            self.refresh()
+
+    def forever(self) -> None:
+        try:
+            self._safely(self.begin)
+            self._safely(self.refresh)
+            looked = tried = time.monotonic()
+            while not self.done.is_set():
+                self._safely(self.step)
+                now = time.monotonic()
+                if self.half_file.exists() and now - tried > 60:
+                    self._safely(self.recover)
+                    tried = time.monotonic()
+                if now - looked > 6 * 3600:
+                    self._safely(self.refresh)
+                    looked = now
+                self.done.wait(0.3)
+        finally:
+            self._lock.close()
+
+    def _safely(self, run: Callable[[], None]) -> None:
+        """一次没做成记日志，不让安装的一方退出，也不拖着服务一起停。"""
+        try:
+            run()
+        except Exception:
+            log.exception("%s 没做成", run.__name__)
+
+
+def _is_one(x: Mapping[str, Any], live: Mapping[str, Any]) -> bool:
+    """条子上点名要的一个，写法对不对，来源认不认得。"""
+    name, version, source = (x.get(k) for k in ("name", "version", "source"))
+    return all(isinstance(v, str) for v in (name, version, source)) and bool(NAME.fullmatch(name) and VERSION.fullmatch(version)) and source in live
+
+
+def _last(text: str) -> str:
+    """报错的最后一行，给后台的人看，全文在日志里。"""
+    return (text.strip().splitlines() or ["没有说明"])[-1][:300]
+
+
+def _loose(target: Item, have: Sequence[Item], plan: Any, replace: Mapping[str, str]) -> list[str]:
+    """强制以后，它自己写的哪几条版本范围没对上。"""
+    now = {**{x.key: x for x in have}, **{x.key: x for x, _ in plan.items}}
+    out = []
+    for want in map(wants.parse, target.depends):
+        got = now.get(want.project)
+        if replace.get(want.project, want.project) == want.project and got and not want.allows(got.version):
+            out.append(f"它要 {want}，装着的是 {got.version}")
+    return out
+
+
+def _asleep(plan: Any, have: Sequence[Item], off: Sequence[str], replace: Mapping[str, str]) -> list[str]:
+    """要用到、装着、却停用着的。装上之前要先打开，不然装好了也用不了。"""
+    now = {**{x.key: x for x in have}, **{x.key: x for x, _ in plan.items}}
+    out, todo = [], [x for x, _ in plan.items]
+    seen = set()
+    while todo:
+        x = todo.pop()
+        if x.key in seen:
+            continue
+        seen.add(x.key)
+        if x.name in off:
+            out.append(x.name)
+        todo += [now[k] for w in map(wants.parse, x.depends) if (k := replace.get(w.project, w.project)) in now]
+    return sorted(out)

@@ -1,0 +1,110 @@
+// 插件管理的前端逻辑。现成的页面在 page.js，站点也可以自己写。
+import { definePlugin } from 'eavekit-web'
+
+export const managerPlugin = ({ blocks = [] } = {}) => definePlugin({ name: 'manager', protocol: '0.1', blocks })
+
+const sleep = ms => new Promise(done => setTimeout(done, ms))
+
+// host.api 见协议第 10 节。host.verify(做什么) 让人用通行密钥验证一次，成了返回真；后台要求重新验证（428）时调它
+export const createManager = (host, { wait = sleep } = {}) => {
+  const { api } = host
+  const sure = async (what, run) => {
+    try { return await run() } catch (e) {
+      if (e.status !== 428 || !host.verify || !await host.verify(what)) throw e
+      return run()
+    }
+  }
+  // 等安装的一方做完，中间服务会重启几秒，连不上就接着等
+  const settled = async id => {
+    for (let n = 0; n < 600; n++) {
+      await wait(1000)
+      try {
+        const { last } = await api.get('/manager')
+        if (last.id === id && last.state !== 'working') return last
+      } catch (e) { if (e.status && ![502, 503, 504].includes(e.status)) throw e }
+    }
+    throw new Error('等了很久还没有结果，去看安装那一方的日志')
+  }
+  // 单子由安装的一方算，等到自己要的那张
+  const planned = async ({ id }) => {
+    for (let n = 0; n < 400; n++) {
+      const got = await api.get('/manager/plan')
+      if (got.id === id) return got
+      await wait(500)
+    }
+    throw new Error('等了很久没有算出来，去看安装那一方的日志')
+  }
+  const change = async (what, path, body) => settled((await sure(what, () => api.post(path, body))).id)
+  return {
+    installed: () => api.get('/manager'),
+    available: () => api.get('/manager/available'),
+    refresh: () => api.post('/manager/refresh'),
+    turn: (name, on, title = name) => sure(`停用 ${title}`, () => api.post(`/manager/${name}/${on ? 'on' : 'off'}`)),
+    // 先看单子：要一起动哪些。more 是一起装的另外几个 [{ name, version, source }]，一共最多 20 个。凑不齐时 state 是 refused，why 是原因
+    plan: async ({ name, version, source, force = false, more = [] }) => {
+      const got = await planned(await api.post('/manager/plan', { name, version, source, force, more }))
+      // 安装的一方用镜像里自带的那份，可能比页面旧，只认得第一个
+      return got.state === 'ready' && (got.more?.length ?? 0) < more.length ? { ...got, state: 'refused', why: '要先更新站点，才能几个一起装。现在可以一个一个装' } : got
+    },
+    // 贴一个链接，也是先看单子。作者没登记过时 state 是 refused，author 里是他的公钥和指纹
+    link: async url => planned(await api.post('/manager/link', { url })),
+    addSource: ({ name, url, key }) => change(`加来源 ${name}`, '/manager/sources', { name, url, key }),
+    turnSource: (name, on, title = name) => change(`${on ? '打开' : '停用'}来源 ${title}`, `/manager/sources/${encodeURIComponent(name)}/${on ? 'on' : 'off'}`),
+    removeSource: name => change(`去掉来源 ${name}`, `/manager/sources/${encodeURIComponent(name)}/remove`),
+    addAuthor: ({ name, key }) => change(`登记作者 ${name}`, '/manager/authors', { name, key }),
+    removeAuthor: ({ name, mark }) => change(`不再认作者 ${name}`, `/manager/authors/${mark}/remove`),
+    // GitHub 走哪条线路：auto、direct 或镜像的代号。换不了装的是什么，不用验证身份
+    line: mirror => change('', '/manager/line', { mirror }),
+    testLines: () => change('', '/manager/line/test'),
+    // 照看过的那张单子装，单子变了会拒绝
+    install: async plan => settled((await sure(`安装 ${plan.items.map(x => `${x.title} ${x.version}`).join('、')}`, () => api.post('/manager/install', { plan: plan.id }))).id),
+    remove: async (name, title = name, also = []) => settled((await sure(`卸掉 ${[title, ...also].join('、')}`, () => api.post(`/manager/${name}/remove`, { also }))).id)
+  }
+}
+
+// 把在后台装的插件的页面当场加载进来，返回能交给 createKit 的清单。装了新插件不用重新构建站点。
+// base 是站点给接口加的前缀，check 传框架的 checkPlugin。一个插件的页面坏了、写法不对，不影响别的，坏了哪个从 failed 里拿。
+export const loadPlugins = async (host, { base = '', check = () => {}, load = url => import(/* @vite-ignore */ url) } = {}) => {
+  const plugins = [], failed = []
+  for (const p of (await host.api.get('/manager/menu')).plugins.filter(p => p.web)) {
+    try {
+      const got = (await load(base + p.web)).default(host)
+      check(got)
+      plugins.push(got)
+    } catch (e) { failed.push({ name: p.name, title: p.title, why: e.message }) }
+  }
+  return { plugins, failed }
+}
+
+// 哪些能更新：来源里有更新的，而且装得上。版本对不上的不算，那要站长自己强制
+export const newer = (a, b) => {
+  const [x, y] = [a, b].map(v => v.split('.').map(Number))
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]
+}
+export const updates = (installed, available) => installed.filter(p => p.here || p.core).flatMap(p => {
+  const mine = available.filter(a => a.name === p.name && (!p.source || a.source === p.source) && newer(a.version, p.version) > 0)
+  const to = mine.find(a => !a.problems.length && !a.versions.length)
+  return to ? [{ ...to, from: p.version, skipped: mine.filter(a => newer(a.version, to.version) <= 0) }] : []
+})
+
+// 按名字、简介、标签和能力找。能力用协议里的英文名和给人看的说法都行，几个词用空格隔开，都要有
+export const search = (available, text, capabilities = {}) => {
+  const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  return available.filter(p => {
+    const able = [...p.provides ?? [], ...p.needs ?? [], ...p.uses ?? []]
+    const all = [p.name, p.title, p.about, ...p.tags ?? [], p.project, ...able, ...able.map(c => capabilities[c] ?? '')].join(' ').toLowerCase()
+    return words.every(w => all.includes(w))
+  })
+}
+
+// 装着的怎么排：自己装的在前，站点清单里带的其次，离不开的最后
+export const ordered = installed => {
+  const rank = p => p.here ? 0 : p.fixed || p.core ? 2 : 1
+  return [...installed].sort((a, b) => rank(a) - rank(b))
+}
+
+// 取一页，at 从 1 数。东西变少了，原来那页没有了，就停在最后一页
+export const paged = (list, at, size) => {
+  const pages = Math.max(1, Math.ceil(list.length / size)), now = Math.min(Math.max(1, at), pages)
+  return { pages, now, rows: list.slice((now - 1) * size, now * size) }
+}

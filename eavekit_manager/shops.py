@@ -1,0 +1,336 @@
+"""从哪里装：配置文件里写的来源、在后台加的来源、贴过的链接。只有安装的一方读写，后台只能留条子。
+
+签名是谁的才算数，看两处：配置文件里来源的公钥，和站长在后台用通行密钥登记过的。没登记的一律不装。
+"""
+
+import base64
+import hashlib
+import json
+import logging
+import re
+import time
+from collections.abc import Callable, Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from packaging.version import Version
+
+from . import shots
+from .bundle import LISTED, MOST, Refused, Source, about, picture, read_index, signed, tags
+from .net import SECONDS, fetch_public, split
+from .roads import Roads
+from .store import read, write
+
+log = logging.getLogger("eavekit.installer")
+LINK = "链接"  # 贴链接装的都算从这里来
+CALLED = re.compile(r"[\w.-]{1,40}")
+PACK = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/releases/download/([^/?#\s]+)/([^/?#\s]+\.eave)")
+REPO = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+?)/?(?:releases/?|releases/latest/?|releases/tag/([^/?#\s]+)/?)?")
+SMALL = 1024 * 1024
+MANY = 10  # 后台最多加几个来源
+UNSIGNED = "这个包没有签名，不能装。请作者用 eavekit_manager sign 签好，和包放在一起"
+
+
+class Stranger(Refused):
+    """签名没有错，只是还不认识这个作者。"""
+
+    def __init__(self, why: str, key: str) -> None:
+        super().__init__(why)
+        self.key = key
+
+
+def mark(key: str) -> str:
+    """公钥的指纹，给人核对用。"""
+    text = hashlib.sha256(key.encode()).hexdigest()[:16]
+    return "-".join(text[i:i + 4] for i in range(0, 16, 4))
+
+
+def _print(asset: Mapping[str, Any]) -> str:
+    """GitHub 说的 SHA-256。没说，或者地址、大小写得不对，就当没有。"""
+    got = re.fullmatch(r"sha256:([0-9a-f]{64})", asset.get("digest") or "")
+    fine = got and str(asset.get("browser_download_url")).startswith("https://github.com/") and isinstance(asset.get("size"), int) and asset["size"] > 0
+    return got[1] if fine else ""
+
+
+def is_key(key: Any) -> bool:
+    try:
+        Ed25519PublicKey.from_public_bytes(base64.b64decode(key, validate=True))
+        return base64.b64encode(base64.b64decode(key)).decode() == key  # 同一把只有一种写法
+    except (ValueError, TypeError):
+        return False
+
+
+class Shops:
+    def __init__(self, root: Path, written: Sequence[Source], get: Callable[..., bytes] = fetch_public, lines: str = "") -> None:
+        """lines 是线路清单的网址，见 roads.py。"""
+        self.root, self.written, self.get = root, {s.name: s for s in written}, get
+        self.file, self.links = root / "sources.json", root / "links"
+        self.roads = Roads(root, lines)
+        self._asked: dict[str, float] = {}
+        if LINK in self.written:
+            raise ValueError(f"来源不能叫 {LINK}")
+
+    # ---------------- 来源 ----------------
+
+    def _told(self) -> dict[str, Any]:
+        return {"added": [], "off": [], "authors": {}, **read(self.file, {})}
+
+    def trusted(self) -> set[str]:
+        return {*(s.key for s in self.written.values()), *self._told()["authors"]}
+
+    def every(self) -> dict[str, Source]:
+        added = {x["name"]: Source(**x) for x in self._told()["added"]}
+        return {**added, **self.written}  # 重名的，配置文件说了算
+
+    def called(self, name: str) -> str:
+        """给人看的名字。去掉了的来源只剩原来的名字。"""
+        return it.called if (it := self.every().get(name)) else name
+
+    def live(self) -> dict[str, Source]:
+        """真的能装的：开着，签名的人认识。"""
+        off, known = self._told()["off"], self.trusted()
+        return {n: s for n, s in self.every().items() if n not in off and s.key in known} | {LINK: Source(LINK, f"file://{self.links}", "")}
+
+    def getter(self, source: Source, own: Callable[..., bytes], until: float = 0, most: int = MOST) -> Callable[[str], bytes]:
+        """until 是到什么时候为止，一个来源再慢，也不能让别的都等着。配置文件里写的照原来的取，可以是文件夹；后台加的只能是外面的网址。"""
+        if source.name == LINK:
+            return lambda url: (self.links / url.rsplit("/", 1)[1]).read_bytes()
+        if source.name in self.written:
+            return partial(own, most=most)
+
+        def get(url: str) -> bytes:
+            left = until - time.monotonic() if until else None
+            if left is not None and left <= 0:
+                raise OSError("来不及了")
+            return self.get(url, most=most, seconds=left and min(left, 15))
+
+        return get
+
+    def through(self, run: Callable[[Callable[[str], bytes]], Any], source: Source, own: Callable[..., bytes], until: float = 0, most: int = MOST) -> Any:
+        """照能走的线路一条条试，run 拿到取东西的函数，核对不过就抛错，换下一条。只有后台加的、放在 GitHub 上的来源才有几条。"""
+        get, wrong = self.getter(source, own, until, most), None
+        if source.name == LINK or source.name in self.written:
+            return run(get)
+        tried = []
+        for way, swap in self.roads.each(source.url):
+            try:
+                out = run(lambda url, swap=swap: get(swap(url)))
+                for x in tried:  # 别的线路有，它们没有，才算它们的错
+                    self.roads.failed(x)
+                return out
+            except (OSError, Refused) as e:
+                tried.append(way)
+                wrong = wrong or e
+        raise wrong or OSError("没有能走的线路")
+
+    def listing(self, source: Source, last: int, own: Callable[..., bytes], until: float = 0) -> dict[str, Any]:
+        """来源的清单，last 是上次看到第几份。镜像可能拿旧的来，签名照样是真的，所以先直连；连不上才问镜像，要里面最新的那份。"""
+        others = [] if source.name in self.written else self.roads.mirrors(source.url)
+        soon = time.monotonic() + 15 if others else 0  # 还有镜像可问，就不在直连上等太久
+        try:
+            return read_index(source, last, self.getter(source, own, min(until or soon, soon or until)))
+        except Refused as e:
+            if not others or not isinstance(e.__cause__, OSError):  # 连上了，是清单自己不对
+                raise
+            wrong, get = e, self.getter(source, own, until)
+
+        def one(swap: Callable[[str], str]) -> dict[str, Any] | None:
+            try:
+                return read_index(source, last, lambda url: get(swap(url)))
+            except (OSError, Refused):
+                return None
+
+        with ThreadPoolExecutor(4) as pool:
+            got = [x for x in pool.map(one, others) if x]
+        if not got:
+            raise wrong
+        return max(got, key=lambda x: x["serial"])
+
+    def authors(self) -> list[dict[str, Any]]:
+        """在后台登记过的作者。used 是还有来源靠他，先去掉来源才能去掉他。"""
+        used = {s.key for s in self.every().values()}
+        return [{"name": who, "mark": mark(k), "used": k in used} for k, who in self._told()["authors"].items()]
+
+    def who(self, key: str) -> dict[str, str]:
+        """这把公钥登记的是谁。配置文件里的来源，就用来源的名字。"""
+        names = {**self._told()["authors"], **{s.key: s.called for s in self.written.values()}}
+        return {"name": names.get(key, ""), "mark": mark(key)}
+
+    def told(self, bad: Mapping[str, str]) -> list[dict[str, Any]]:
+        """给页面看的。bad 是这次没看成的和为什么。"""
+        off, seen, out = self._told()["off"], read(self.root / "seen.json", {}), []
+        for n, s in self.every().items():
+            state = "off" if n in off else "bad" if n in bad else "ok"
+            url = s.url if s.url.startswith("https://") else ""  # 服务器上的文件夹在哪，不用给页面看
+            out.append({"name": n, "title": s.called, "url": url, "written": n in self.written, "mark": mark(s.key), "state": state, "why": bad.get(n, ""), "at": seen.get(n, 0)})
+        return out
+
+    def saw(self, names: Collection[str]) -> None:
+        now = time.time()
+        write(self.root / "seen.json", {**read(self.root / "seen.json", {}), **dict.fromkeys(names, now)})
+
+    def change(self, do: str, name: str, url: str = "", key: str = "") -> None:
+        """加、停、开、去掉一个来源，或者登记、去掉一个作者。去掉作者时 key 是他的指纹。"""
+        told, every = self._told(), self.every()
+        if do == "source-add":
+            split(url)
+            url = url.rstrip("/")
+            used = {*every, *(s.called for s in every.values())}  # 也不能和别家给人看的名字一样，免得冒充
+            if name in used or name == LINK or not CALLED.fullmatch(name):
+                raise Refused("这个名字用过了" if name in used else "名字只能有字、数字、点和横线")
+            if "?" in url or "#" in url:
+                raise Refused("来源的地址是一个文件夹，后面不能带问号")
+            if len(told["added"]) >= MANY:
+                raise Refused(f"最多加 {MANY} 个来源")
+            told["added"].append({"name": name, "url": url, "key": key})
+            if key not in self.trusted():
+                told["authors"][key] = name
+        elif do == "author-add":
+            if key not in self.trusted():
+                told["authors"][key] = name
+        elif do == "author-drop":
+            if key not in (theirs := {x["mark"]: x["used"] for x in self.authors()}):
+                raise Refused("没有登记过这个作者")
+            if theirs[key]:
+                raise Refused("还有来源是这个人签的名，先去掉那个来源")
+            told["authors"] = {k: who for k, who in told["authors"].items() if mark(k) != key}
+        elif name not in every:
+            raise Refused(f"没有来源 {name}")
+        elif do == "source-drop":
+            if name in self.written:
+                raise Refused(f"{every[name].called} 写在服务器的配置文件里，只能停用，要去掉就改那里")
+            told["added"] = [x for x in told["added"] if x["name"] != name]
+            told["off"] = [n for n in told["off"] if n != name]
+        else:
+            told["off"] = sorted({*told["off"], name} - ({name} if do == "source-on" else set()))
+        write(self.file, told)
+
+    # ---------------- 贴链接 ----------------
+
+    def _find(self, url: str, had: int = 0) -> tuple[bytes, bytes, str, int]:
+        """（包，签名，仓库，文件编号）。后两样是 GitHub 的才有，以后去那里看新版；had 是已经有的那个文件，还是它就不再下。
+
+        这一版有哪些文件、多大、指纹是多少，直接问 GitHub，东西才从挑好的线路下。"""
+        host, path = split(url)
+        until = time.monotonic() + SECONDS  # 几个文件一共的，不是每个都等这么久
+
+        def get(url: str, headers: Mapping[str, str] | None = None, most: int = MOST) -> bytes:
+            if (left := until - time.monotonic()) <= 0:
+                raise OSError("太慢了")
+            return self.get(url, headers, most, left)
+
+        def ask(home: str, tag: str | None) -> dict[str, dict[str, Any]]:
+            told = json.loads(get(f"https://api.github.com/repos/{home}/releases/{f'tags/{tag}' if tag else 'latest'}", {"accept": "application/vnd.github+json"}, SMALL))
+            return {a["name"]: a for a in told["assets"]}
+
+        def both(home: str, files: Mapping[str, Mapping[str, Any]], pack: str) -> tuple[bytes, bytes]:
+            """包和签名。GitHub 没说指纹的老发布，没法核对镜像给的，只能直连。"""
+            two = files[pack], files[f"{pack}.sig"]
+            if any(_print(x) == "" for x in two):
+                raw, where = {"accept": "application/octet-stream"}, f"https://api.github.com/repos/{home}/releases/assets"
+                return get(f"{where}/{int(two[0]['id'])}", raw), get(f"{where}/{int(two[1]['id'])}", raw, SMALL)
+            late = time.monotonic() + 2 * SECONDS  # 线路要一条条换，等久一点
+            return tuple(self.roads.take(x["browser_download_url"], x["size"], _print(x), late) for x in two)
+
+        try:
+            if host == "github.com" and "/releases/download/" not in path:
+                got = REPO.fullmatch(url)
+                if not got:
+                    raise Refused("GitHub 的地址要是仓库、发布页，或者包本身的")
+                home = f"{got[1]}/{got[2]}"
+                files = ask(home, got[3])
+                packs = [n for n in files if n.endswith(".eave")]
+                if len(packs) != 1:
+                    raise Refused("这一页没有 .eave 插件包" if not packs else "这一页有几个包，贴要装的那个包的地址")
+                if f"{packs[0]}.sig" not in files:
+                    raise Refused(UNSIGNED)
+                asset = int(files[packs[0]]["id"])
+                if asset == had:
+                    return b"", b"", home, had
+                return *both(home, files, packs[0]), home, asset
+            if not path.endswith(".eave"):
+                raise Refused("要贴 .eave 文件的地址，或者 GitHub 发布页的地址")
+            if got := PACK.fullmatch(url):
+                home, name = f"{got[1]}/{got[2]}", unquote(got[4])
+                try:
+                    files = ask(home, got[3])
+                except OSError:
+                    files = {}  # 问不到就没有指纹可核对，照旧直连
+                if name in files and f"{name}.sig" not in files:
+                    raise Refused(UNSIGNED)
+                if name in files:
+                    return *both(home, files, name), "", 0
+            data = get(url)
+        except (KeyError, ValueError, TypeError) as e:
+            raise Refused("GitHub 回的看不懂") from e
+        except OSError as e:
+            raise Refused(f"没有取到：{e}") from e
+        try:
+            return data, get(f"{url}.sig", None, SMALL), "", 0
+        except OSError:
+            raise Refused(UNSIGNED) from None
+
+    def _rows(self) -> list[dict[str, Any]]:
+        return read(self.links / "index.json", [])
+
+    def paste(self, url: str, only: Mapping[str, Any] | None = None, have: Mapping[str, Mapping[str, Any]] | None = None) -> Mapping[str, Any]:
+        """取下来，核对是认识的人签的，收进自己的文件夹，返回它那一行。only 是装着的那一行：看新版时名字和作者都要一样。have 是装着的插件。"""
+        data, sign, home, asset = self._find(url, only["asset"] if only else 0)
+        if only and not data:
+            return only
+        told, key = about(data), signed(data, sign)
+        if key not in self.trusted():
+            raise Stranger(f"{told['title']} {told['version']} 的签名没有错，但还不认识这个作者（指纹 {mark(key)}）", key)
+        if only and (told["name"], key) != (only["name"], only["by"]):
+            raise Refused(f"{only['title']} 的新版换了名字或作者，没有收")
+        mine = (have or {}).get(told["name"], {})
+        if mine.get("source") == LINK and mine.get("by") != key:  # 不能盖掉装着的那一行，不然以后看的就是别人的新版
+            raise Refused(f"装着的 {told['title']} 是 {self.who(mine.get('by', ''))['name'] or '别人'} 签的，这个是 {self.who(key)['name']} 签的，要换先卸掉")
+        digest = hashlib.sha256(data).hexdigest()
+        row: dict[str, Any] = {k: told[k] for k in sorted(LISTED)}
+        row |= {"tags": tags(data), "icon": picture(data), "shots": list(shown := shots.inside(data))}
+        row |= { "file": f"{told['name']}-{told['version']}-{digest[:12]}.eave", "sha256": digest}
+        self.links.mkdir(exist_ok=True)
+        for name, it in {**shown, row["file"]: data}.items():
+            (self.links / name).write_bytes(it)
+        rest = [x for x in self._rows() if (x["name"], x["version"]) != (row["name"], row["version"])]
+        row |= {"by": key, "home": home, "asset": asset, "at": time.time()}
+        write(self.links / "index.json", [*rest, row])
+        return row
+
+    def pasted(self) -> dict[str, Any]:
+        """贴过的链接当成一个来源。后来不认的作者，不算。"""
+        known = self.trusted()
+        return {"serial": 0, "plugins": [x for x in self._rows() if x["by"] in known]}
+
+    def renew(self, installed: Mapping[str, Mapping[str, Any]]) -> list[str]:
+        """贴 GitHub 装的去看有没有新版。没装的、旧的过一天就清掉。返回没看成的。"""
+        bad, mine = [], {n: x for n, x in installed.items() if x.get("source") == LINK}
+        for n, x in mine.items():
+            row = next((r for r in self._rows() if (r["name"], r["version"], r["by"]) == (n, x["version"], x.get("by"))), None)
+            if not row or not row["home"] or time.time() - self._asked.get(n, 0) < 600:
+                continue  # GitHub 一小时只让问 60 次
+            self._asked[n] = time.time()
+            try:
+                self.paste(f"https://github.com/{row['home']}/releases/latest", row)
+            except Refused as e:
+                bad.append(f"没看成 {row['title']} 的新版：{e}")
+            except Exception:  # 一个作者发的东西再怪，也不能耽误看别的
+                log.exception("看 %s 的新版时出错", n)
+                bad.append(f"没看成 {row['title']} 的新版，原因在日志里")
+        now, keep = time.time(), []
+        for r in self._rows():
+            have = mine.get(r["name"])
+            if now - r["at"] < 86_400 or have and Version(r["version"]) >= Version(have["version"]):
+                keep.append(r)
+        if self.links.is_dir():
+            write(self.links / "index.json", keep)
+            used = {"index.json", *(r["file"] for r in keep), *(x for r in keep for x in r.get("shots", ()))}
+            for f in self.links.iterdir():
+                if f.name not in used:
+                    f.unlink()
+        return bad

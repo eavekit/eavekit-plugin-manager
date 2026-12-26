@@ -1,0 +1,12 @@
+:root { color-scheme: light dark; --ground: light-dark(#fff, #12191b); --ink: light-dark(#1f2a2e, #edf0ee); --soft: light-dark(#5b676a, #a3b0b1); --line: light-dark(#d9d8d1, #344145); --sun: light-dark(#b93520, #ff8b72); --on-sun: light-dark(#fff, #1f1210); --eave-accent: light-dark(#d6432b, #ff7a5e) }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 17px/1.6 "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif }
+header, main { max-width: 760px; margin: auto; padding: 16px }
+header { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center }
+header strong { font-size: 20px }
+nav a { color: inherit; text-decoration: none; padding: 8px 12px; display: inline-block }
+nav a[aria-current] { box-shadow: inset 0 -3px var(--sun); font-weight: 600 }
+dialog { background: var(--ground); color: inherit; border: 1px solid var(--line); border-radius: 10px; padding: 24px; max-width: 420px }
+dialog::backdrop { background: #0008 }
+dialog h2 { margin: 0; font-size: 20px }
+dialog button { font: inherit; min-height: 44px; padding: 0 16px; margin-right: 8px; border-radius: 6px; border: 1px solid var(--line); background: none; color: inherit }
+dialog .main { background: var(--sun); color: var(--on-sun); border-color: transparent }

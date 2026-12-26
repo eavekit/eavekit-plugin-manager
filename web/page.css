@@ -1,0 +1,84 @@
+/* 颜色用协议第 10 节的变量，站点没给的用后面的默认值。放进 @layer，站点自己的样式总是优先 */
+@layer plugin {
+.eave-manager { --edge: var(--line, color-mix(in srgb, currentColor 22%, transparent)); max-width: 760px }
+.eave-manager nav { display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--edge); padding-bottom: 12px }
+.eave-manager button { font: inherit; color: inherit; background: none; border: 1px solid var(--edge); border-radius: var(--round, 6px); min-height: 40px; padding: 0 14px; cursor: pointer }
+.eave-manager button:hover:not(:disabled) { border-color: currentColor }
+.eave-manager button:disabled { opacity: .45; cursor: not-allowed }
+.eave-manager [aria-pressed=true], .eave-manager .eave-main { background: var(--sun, #b93520); border-color: transparent; color: var(--on-sun, #fff); font-weight: 600 }
+.eave-manager .eave-look { margin-left: auto }
+.eave-manager ul { list-style: none; margin: 0; padding: 0 }
+.eave-manager li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px 0; border-bottom: 1px solid var(--edge) }
+.eave-manager li.off .eave-icon, .eave-manager li.off strong { opacity: .5 }
+.eave-manager .eave-icon { width: 28px; height: 28px; flex: none }
+.eave-manager .eave-icon svg { width: 100%; height: 100%; display: block }
+.eave-manager .eave-what { flex: 1 1 0; min-width: 0; display: grid; gap: 2px }
+.eave-manager .eave-acts { display: flex; gap: 8px }
+@media (max-width: 600px) { .eave-manager .eave-acts, .eave-manager .eave-busy { order: 1; flex: 1 0 100%; padding-left: 38px } .eave-manager .eave-ask { order: 2 } }
+/* 开关只写 role=switch，站点有自己的样式就用站点的 */
+.eave-manager [role=switch] { flex: none; width: 24px; height: 24px; margin: 10px; accent-color: var(--sun, #b93520); cursor: pointer }
+.eave-manager [role=switch][aria-busy] { opacity: .5 } .eave-manager [role=switch]:disabled { cursor: default }
+.eave-manager .eave-tags { display: flex; gap: 8px; margin: 12px -3px 0; padding: 3px; overflow-x: auto; scrollbar-width: none }
+.eave-manager .eave-tags button { flex: none }
+.eave-manager .eave-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px }
+.eave-manager .eave-name i { font-style: normal; font-size: 13px; padding: 1px 7px; color: var(--soft, inherit); background: color-mix(in srgb, currentColor 10%, transparent); border-radius: var(--round, 6px) }
+.eave-manager small { font-size: 14px; color: var(--soft, inherit) }
+.eave-manager .eave-up { color: inherit; font-weight: 600 }
+.eave-manager .eave-said { margin: 12px 0 0; font-weight: 600 }
+.eave-manager .eave-said:empty { margin: 0 }
+.eave-manager .eave-bad { color: var(--bad, light-dark(#a3201a, #ff9b8f)) }
+.eave-manager .eave-ask { flex: 1 0 100%; box-sizing: border-box; padding: 12px 0 0 38px }
+.eave-manager .eave-ask button { margin-right: 8px }
+.eave-manager .eave-ask p { margin: 0 0 10px }
+.eave-manager .eave-ask > * { display: block; margin: 0 0 10px }
+.eave-manager .eave-plan { list-style: none; margin: 0 0 10px; padding: 0 }
+.eave-manager .eave-plan li { display: list-item; border: 0; padding: 4px 0; overflow-wrap: anywhere }
+.eave-manager .eave-plan small { display: block }
+.eave-manager .eave-plan div > small { display: inline }
+.eave-manager ul { scroll-margin-top: 16px } .eave-manager ul:focus { outline: 0 }
+.eave-manager .eave-pages { justify-content: center; align-items: center; gap: 16px; border: 0; padding: 20px 0 0; font-variant-numeric: tabular-nums }
+.eave-manager .eave-find { display: grid; gap: 4px; margin-top: 16px; font-weight: 600 }
+.eave-manager .eave-find input { font: inherit; font-weight: 400; color: inherit; background: none; border: 1px solid var(--edge); border-radius: var(--round, 6px); min-height: 40px; padding: 0 12px }
+.eave-manager form { display: grid; gap: 12px; justify-items: start } .eave-manager form .eave-find { width: 100%; margin: 0 }
+.eave-manager .eave-find input { box-sizing: border-box; width: 100%; min-width: 0 }
+.eave-manager .eave-link { margin-top: 16px } .eave-manager .eave-link > form { grid-template-columns: 1fr auto; align-items: end; gap: 8px }
+.eave-manager .eave-state { margin: 10px 0 0; font-size: 14px }
+.eave-manager .eave-from .eave-acts { padding-left: 0 }
+.eave-manager .eave-from .eave-ask { padding-left: 0 }
+.eave-manager .eave-lines { border: 0; margin: 0 0 12px; padding: 0; width: 100%; max-width: 460px } .eave-manager .eave-lines legend { font-weight: 700; padding: 0 0 6px }
+.eave-manager .eave-lines label { display: flex; align-items: center; gap: 12px; min-height: 48px; border-bottom: 1px solid var(--edge); font-weight: 400; font-size: inherit; cursor: pointer }
+.eave-manager .eave-lines input { flex: none; width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: var(--sun, #b93520) } .eave-manager .eave-lines span { flex: 1 } .eave-manager .eave-lines small { font-variant-numeric: tabular-nums }
+.eave-manager .eave-market ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 16px; margin-top: 16px }
+.eave-manager .eave-market li { display: grid; grid-template-rows: 1fr auto; gap: 0; align-items: stretch; padding: 0; border: 0 }
+.eave-manager .eave-do { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border: 1px solid var(--edge); border-top: 0 }
+.eave-manager .eave-do label { flex: 1; display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; cursor: pointer; font-weight: 400 } .eave-manager .eave-do input { flex: none; width: 22px; height: 22px; min-height: 0; margin: 0; accent-color: var(--sun, #b93520) }
+.eave-manager .picked .eave-do { background: color-mix(in srgb, var(--sun, #b93520) 14%, transparent) }
+/* 站点底下有一条固定导航的，写 --nav 是它多高，这一条就停在它上面 */
+.eave-manager .eave-chosen { position: sticky; bottom: calc(var(--nav, 0px) + 12px); z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 16px; padding: 10px 12px; background: var(--ground, Canvas); border: 2px solid var(--ink, currentColor); border-radius: var(--round, 6px) } .eave-manager .eave-chosen span { flex: 1 0 auto; font-weight: 700 }
+/* 弹窗：标题和按钮一直看得到，长的在中间滚动 */
+.eave-manager .eave-dialog { box-sizing: border-box; width: min(520px, 100% - 32px); max-height: calc(100dvh - 32px); margin: auto; padding: 22px; border: 0; outline: 1px solid var(--edge); border-radius: var(--round, 6px); background: var(--ground, Canvas); color: var(--ink, CanvasText) } .eave-manager .eave-dialog::backdrop { background: var(--veil, #0009) }
+/* 高度写在自己的一层上，不写在 form 上：站点可能给所有 form 另定了排法 */
+.eave-manager .eave-dialog > form { display: block } .eave-manager .eave-sheet { display: flex; flex-direction: column; gap: 14px; width: 100%; min-width: 0; max-height: min(620px, 100dvh - 96px) } .eave-manager .eave-dialog h2 { margin: 0; font-size: 1.3em; line-height: 1.4; overflow-wrap: anywhere }
+.eave-manager .eave-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain } .eave-manager .eave-body:focus:not(:focus-visible) { outline: 0 } .eave-manager .eave-body p { margin: 0 0 10px } .eave-manager .eave-body > small { display: block; margin: 0 0 10px } .eave-manager .eave-body > div { margin: 0 0 10px }
+.eave-manager .eave-also { display: flex; align-items: center; gap: 10px; min-height: 44px }
+.eave-manager .eave-foot { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px } .eave-manager .eave-foot button { min-height: 48px } .eave-manager .eave-foot .eave-main { padding: 0 22px }
+.eave-manager .eave-card { display: grid; grid-template-rows: auto auto 1fr auto; gap: 8px; width: 100%; height: 100%; text-align: left; overflow: hidden; white-space: normal }
+.eave-manager .eave-card > span:not(.eave-cover) { margin: 0 12px }
+.eave-manager .eave-cover { display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; background: color-mix(in srgb, currentColor 7%, transparent); border-bottom: 1px solid var(--edge) }
+.eave-manager .eave-cover img { width: 100%; height: 100%; object-fit: cover; object-position: top }
+.eave-manager .eave-cover .eave-icon { width: 56px; height: 56px }
+.eave-manager .eave-top { display: flex; align-items: center; gap: 8px } .eave-manager .eave-top strong { flex: 1; font-size: 1.1em } .eave-manager .eave-top .eave-icon { width: 22px; height: 22px }
+@media (min-width: 601px) { .eave-manager .plain .eave-top .eave-icon { display: none } }
+@media (max-width: 600px) { .eave-manager .plain .eave-cover { display: none } .eave-manager .plain { grid-template-rows: auto 1fr auto; padding-top: 12px !important } }
+.eave-manager .eave-brief { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+.eave-manager .eave-detail { display: grid; gap: 16px; justify-items: start; margin-top: 16px; scroll-margin-top: 16px } .eave-manager .eave-detail:focus { outline: 0 } .eave-manager .eave-detail > * { max-width: 100%; box-sizing: border-box }
+.eave-manager .eave-detail header { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; width: 100% } .eave-manager .eave-detail header .eave-icon { width: 48px; height: 48px }
+.eave-manager .eave-detail h2 { margin: 0; font-size: 1.4em } .eave-manager .eave-detail h3 { margin: 12px 0 0 } .eave-manager .eave-detail .eave-news { margin: 0 }
+.eave-manager .eave-shots { display: flex; gap: 12px; width: 100%; overflow-x: auto; scroll-snap-type: x proximity } .eave-manager .eave-shots img { flex: none; height: min(320px, 56vw); border: 1px solid var(--edge); scroll-snap-align: start }
+.eave-manager dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0 } .eave-manager dt { color: var(--soft, inherit) } .eave-manager dd { margin: 0; overflow-wrap: anywhere } .eave-manager dd li { padding: 0 0 4px; border: 0 }
+.eave-manager summary { cursor: pointer; min-height: 40px } .eave-manager details .eave-news { margin: 0 0 12px }
+.eave-manager h3 { margin: 28px 0 12px; font-size: 1.1em }
+.eave-manager .eave-what small { overflow-wrap: anywhere }
+.eave-manager .eave-news { margin: 8px 0 }
+.eave-manager pre { font: inherit; white-space: pre-wrap; margin: 2px 0 0 }
+}

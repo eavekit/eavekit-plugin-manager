@@ -1,0 +1,522 @@
+"""安装的一方在各种时候断掉、碰到各种坏东西。守着的和另开的进程换成假的，一步一步来。"""
+
+import http.client
+import json
+import secrets
+import time
+import zipfile
+from types import SimpleNamespace
+
+import pytest
+from eavekit import PROTOCOL, VERSION
+from make import Shop
+
+from eavekit_manager import bundle
+from eavekit_manager.bundle import Refused, Source, fetch, publish
+from eavekit_manager.child import healthy
+from eavekit_manager.installer import Installer
+from eavekit_manager.runner import Runner
+from eavekit_manager.site import HEALTH
+from eavekit_manager.store import Store, read, write
+
+
+class Fake(Installer):
+    """want 记下请过什么；says 是守着的怎么答。"""
+
+    def __init__(self, root, sources, **more):
+        super().__init__("lab_site", root, sources, **more)
+        self.asked, self.says, self.one_way, self.upgrade, self.did = [], {}, [], 0, []
+        self.fixed, self.replace, self.bad, self.bad_at, self.off = [], {}, [], ("check", "upgrade"), []
+        self.site = SimpleNamespace(backup=lambda: self.did.append("backup") or "b1", restore=lambda b: self.did.append(f"restore {b}"))
+
+    def _want(self, run, mark="", must=(), shut=False):
+        self.asked.append(run)
+        self.must = must
+        return self.says.get(run, "stopped" if run is None else "up")
+
+    def _child(self, what, number):
+        self.did.append(f"{what} {number}")
+        mine = [self.store.about(n, x) for n, x in self.store.generation(number).items()]
+        bad = {n: f"{n} 坏了" for n in self.bad if any(p["name"] == n for p in [*mine, *self.fixed])}
+        out = {"pending": False, "one_way": self.one_way, "framework": VERSION, "protocol": PROTOCOL, "replace": self.replace}
+        out |= {"off": self.off, "plugins": [*self.fixed, *mine], "broken": bad if what in self.bad_at else {}}
+        return SimpleNamespace(returncode=self.upgrade if what == "upgrade" else 0, stdout=json.dumps(out), stderr="坏了")
+
+    def look(self, name="notes", version="0.1.0", source="main", force=False, more=()):
+        """后台先要一张单子。"""
+        one = {"name": name, "version": version, "source": source, "force": force, "more": [*more]}
+        write(self.store.wish, {"id": secrets.token_hex(8), "at": int(time.time()), "do": "install", **one})
+        self.step()
+        return self.store.planned()
+
+    def slip(self, **what):
+        """看过单子，确认，照它做。没有能用的单子就随便填一个指纹。"""
+        ask = {"do": "install", "name": "notes", "version": "0.1.0", "source": "main", "force": False, **what}
+        if ask["do"] == "install" and "digest" not in what and not self.half_file.exists():
+            got = self.look(**{k: ask[k] for k in ("name", "version", "source", "force")}, more=ask.get("more", ()))
+            if got.get("state") == "refused" and "at" not in what:
+                return got
+            ask["digest"] = got.get("digest", "")
+            self.did.clear()
+        write(self.store.job, {"id": secrets.token_hex(8), "at": int(time.time()), **ask})
+        self.step()
+        return self.store.told()
+
+    def boot(self):
+        """死了，换一个新的来。"""
+        self._lock.close()
+        fresh = Fake(self.root, list(self.sources.values()))
+        fresh.says, fresh.fixed = self.says, self.fixed
+        fresh.begin()
+        return fresh
+
+
+@pytest.fixture(autouse=True)
+def _paths(monkeypatch, tmp_path):
+    monkeypatch.setenv("EXAMPLE_DATA", str(tmp_path / "data"))
+
+
+@pytest.fixture
+def it(tmp_path, shop):
+    shop.put("0.1.0")
+    return Fake(tmp_path / "eave", [shop.source])
+
+
+def test_the_plain_way(it):
+    assert it.slip()["state"] == "done" and it.asked == [None, 1] and it.did == ["check 0", "check 0", "check 1", "backup", "upgrade 1", "check 1"] and it.store.current == 1
+    assert it.store.about("notes", it.store.generation()["notes"])["version"] == "0.1.0" and not it.half_file.exists()
+
+
+# ---------------------------------------------------------------- 断在各处
+
+
+def test_died_after_the_new_one_opened_keeps_new_data(it, shop, monkeypatch):
+    it.slip()
+    shop.put("0.2.0")
+    it.one_way = ["notes"]
+    monkeypatch.setattr(it, "_finish", lambda *a, **k: (_ for _ in ()).throw(SystemExit))
+    with pytest.raises(SystemExit):
+        it.slip(version="0.2.0")
+    assert it.store.current == 1 and read(it.half_file)["step"] == "start"
+    fresh = it.boot()
+    assert fresh.store.current == 2 and not any(d.startswith("restore") for d in fresh.did) and fresh.store.told()["state"] == "done"
+    assert read(it.root / "one_way.json") == {"notes": "0.2.0"}
+
+
+@pytest.mark.parametrize("step, restored", [("stop", False), ("upgrade", True), ("start", True)])
+def test_died_before_it_opened_goes_back(it, step, restored):
+    it.slip()
+    it.says = {2: "failed"}
+    write(it.half_file, {"id": "a", "do": "install", "name": "notes", "version": "0.2.0", "old": 1, "new": 2, "one_way": ["notes"],
+                         "step": step, "saved": "b1", "mark": "m", "must": ["notes"]})
+    fresh = it.boot()
+    assert ("restore b1" in fresh.did) == restored and fresh.store.current == 1 and fresh.asked[-1] == 1 and not fresh.half_file.exists()
+    got = fresh.store.told()
+    assert got["state"] == "failed" and got["back"] and got["restored"] == restored
+    if restored:
+        assert fresh.asked.index(None) < len(fresh.asked) - 1  # 先停下，再恢复，再开旧的
+
+
+def test_never_restores_under_a_running_service(it):
+    it.slip()
+    it.says = {None: "", 2: "failed"}
+    half = {"id": "a", "do": "install", "name": "notes", "version": "0.2.0", "old": 1, "new": 2, "one_way": ["notes"],
+                         "step": "start", "saved": "b1", "mark": "m", "must": ["notes"]}
+    write(it.half_file, half)
+    fresh = it.boot()
+    assert fresh.half_file.exists() and not any(d.startswith("restore") for d in fresh.did) and not fresh.store.told()["back"]
+    assert fresh.slip(version="0.1.0")["version"] == "0.2.0"  # 没收拾完，不接新的
+    fresh.says = {2: "failed"}
+    fresh.recover()
+    assert "restore b1" in fresh.did and not fresh.half_file.exists() and fresh.store.told()["back"]
+
+
+def test_opened_once_is_never_covered_by_the_old_backup(it):
+    """整机重启时新的恰好起不来，可它上次开过门，用户写过数据。"""
+    it.slip()
+    it.says = {2: "failed"}
+    write(it.half_file, {"id": "a", "do": "install", "name": "notes", "version": "0.2.0", "old": 1, "new": 2, "one_way": ["notes"],
+                         "step": "start", "saved": "b1", "mark": "m", "must": ["notes"]})
+    it.store.open("m")
+    fresh = it.boot()
+    assert fresh.half_file.exists() and not any(d.startswith("restore") for d in fresh.did) and 1 not in fresh.asked
+    assert "开过门" in fresh.store.told()["why"] and not fresh.store.told()["back"]
+    fresh.says = {}
+    fresh.recover()  # 修好了，往前走完
+    assert fresh.store.current == 2 and fresh.store.told()["state"] == "done"
+
+
+def test_the_door_is_noted_before_the_first_real_request(it):
+    import asyncio
+
+    seen = []
+
+    async def app(scope, receive, send):
+        seen.append((scope["type"], it.store.opened("m2")))
+
+    wrapped = healthy(app, 2, it.store, "m2", probe="p")
+
+    async def nothing(*_):
+        pass
+
+    for scope in ({"type": "lifespan"}, {"type": "http", "path": HEALTH, "headers": [(b"x-eavekit-probe", b"p")]}, {"type": "http", "path": HEALTH, "headers": []}):
+        asyncio.run(wrapped(scope, nothing, nothing))
+    assert seen == [("lifespan", False), ("http", True)]
+
+
+def test_failed_restore_is_kept_for_later(it):
+    it.slip()
+    it.says = {2: "failed"}
+    write(it.half_file, {"id": "a", "do": "install", "name": "notes", "version": "0.2.0", "old": 1, "new": 2, "one_way": ["notes"],
+                         "step": "upgrade", "saved": "b1", "mark": "m", "must": ["notes"]})
+
+    def broken(_):
+        raise OSError("盘满了")
+
+    it.site.restore = broken
+    it.recover()
+    assert it.half_file.exists() and not it.store.told()["back"] and it.asked[-1] is None  # 服务停着，不拿改了一半的库开门
+
+
+def test_died_while_downloading_is_told(it):
+    slip = {"id": "0" * 16, "do": "install", "name": "notes", "version": "0.1.0"}
+    it.store.tell(**slip, state="working")
+    write(it.store.job, {**slip, "at": int(time.time()), "source": "main"})
+    fresh = it.boot()
+    got = fresh.store.told()
+    assert got["state"] == "failed" and "什么都没有动" in got["why"] and not fresh.store.job.exists()
+
+
+def test_site_upgrade_is_backed_up_too(it, monkeypatch):
+    monkeypatch.setattr(it, "_check", lambda n: {"pending": True, "one_way": [], "broken": {}, "plugins": [], "framework": VERSION, "protocol": PROTOCOL})
+    it.begin()
+    assert it.did == ["backup", "upgrade 0"] and it.asked == [None, 0] and it.store.told() == {}
+
+
+def test_runner_waits_for_the_cleanup(it, tmp_path):
+    write(it.root / "want.json", {"id": "old", "run": 1})
+    write(it.half_file, {})
+    runner = Runner("lab_site", it.root, "127.0.0.1", 0)
+    opened = []
+    runner.start = lambda n, mark="", must="": opened.append(n) or True
+    runner.step()
+    assert opened == []
+    write(it.root / "want.json", {"id": "new", "run": 1})
+    runner.step()
+    assert opened == [1] and read(it.store.slips / "runner.json") == {"id": "new", "state": "up", "broken": []}
+    runner.sock.close()
+
+
+def test_only_one_installer_per_folder(it, shop):
+    with pytest.raises(SystemExit, match="已经有"):
+        Installer("lab_site", it.root, [shop.source])
+
+
+# ---------------------------------------------------------------- 坏东西
+
+
+def test_odd_slips_never_stop_it(it):
+    one = {"name": "mail", "version": "0.1.0", "source": "main"}
+    for bad in ({"id": "\ud800"}, {"id": 1}, {"id": "../../x"}):
+        write_raw(it, {"id": "0" * 16, "at": int(time.time()), "do": "install", "name": "notes", "version": "0.1.0", "source": "main", **bad})
+        assert it.store.told() == {} and not it.store.job.exists()
+    for bad in ({"name": "\ud800"}, {"version": "\ud800"}, {"version": 1}, {"source": ["main"]}, {"do": "shell"}, {"source": "other"},
+                {"more": "x"}, {"more": ["x"]}, {"more": [{"name": "mail", "version": "0.1.0", "source": "other"}]}, {"more": [one] * 20}, {"more": [one], "force": True}):
+        got = write_raw(it, {"id": secrets.token_hex(8), "at": int(time.time()), "do": "install", "name": "notes", "version": "0.1.0", "source": "main", **bad})
+        assert got["why"] == "条子写得不对"
+    it.store.job.mkdir()
+    it.step()
+    assert not it.store.job.exists() and it.did == []
+
+
+def write_raw(it, what):
+    it.store.job.write_text(json.dumps(what))
+    it.step()
+    return it.store.told()
+
+
+def test_old_confirmations_expire(it):
+    assert "太久" in it.slip(at=int(time.time()) - 3600)["why"] and "太久" in it.slip(at=int(time.time()) + 3600)["why"] and it.did == []
+    slip = {"id": secrets.token_hex(8), "do": "install", "name": "notes", "version": "0.1.0", "source": "main"}
+    assert write_raw(it, slip)["state"] == "refused"
+    store = Store(it.root)
+    write(store.job, {**slip, "at": int(time.time()) - 3600})
+    assert store.ask(do="remove", name="notes")  # 作废的不挡后来的
+
+
+def test_broken_downloads_are_reasons_not_crashes(it, monkeypatch):
+    class Half:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def read(self, _):
+            raise http.client.IncompleteRead(b"x")
+
+    monkeypatch.setattr(bundle.urllib.request, "urlopen", lambda *a, **k: Half())
+    with pytest.raises(OSError):
+        fetch("https://example.com")
+    assert "连不上来源" in it.look()["why"]
+    it.refresh()
+    assert read(it.root / "available.json")["bad"] == ["连不上来源 官方来源"]
+
+
+def test_anything_unexpected_is_told(it, monkeypatch):
+    monkeypatch.setattr(it, "_next", lambda ask: 1 / 0)
+    got = it.slip()
+    assert got["state"] == "failed" and "ZeroDivisionError" in got["why"] and got["back"]
+
+
+def test_bad_requirements_are_caught_when_publishing(shop, tmp_path):
+    name = shop.put("0.1.0")
+    file = shop.folder / name
+    with zipfile.ZipFile(file) as z:
+        parts = {n: z.read(n) for n in z.namelist()}
+    parts["plugin.json"] = json.dumps({**json.loads(parts["plugin.json"]), "requires": ["fastapi >>> 1"], "version": "0.2.0"}).encode()
+    with zipfile.ZipFile(shop.folder / "notes-0.2.0.eave", "w") as z:
+        for n, b in parts.items():
+            z.writestr(n, b)
+    with pytest.raises(Refused, match="依赖写得不对"):
+        publish(shop.folder, shop.key)
+
+
+def test_same_version_from_another_source_is_other_code(it, tmp_path):
+    it.slip()
+    first = it.store.home("notes", it.store.generation()["notes"])
+    (tmp_path / "b").mkdir()
+    other = Shop(tmp_path / "b")
+    other.put("0.1.0", notes="另一家的")
+    source = other.source
+    it.sources["b"] = Source("b", source.url, source.key)
+    assert "要换来源先卸掉" in it.slip(source="b")["why"]
+    it.slip(do="remove")
+    assert it.slip(source="b")["state"] == "done"
+    second = it.store.home("notes", it.store.generation()["notes"])
+    assert first != second and read(second / "plugin.json")["notes"] == "另一家的"
+
+
+def test_half_unpacked_is_done_again(it, shop):
+    it.slip()
+    which = it.store.generation()["notes"]
+    code = it.store.home("notes", which) / "py/eavekit_notes/__init__.py"
+    whole = code.read_bytes()
+    code.write_bytes(whole[:50])
+    it.slip(do="remove")
+    it.slip()
+    assert code.read_bytes() == whole
+
+
+# ---------------------------------------------------------------- 一组一起装
+
+
+@pytest.fixture
+def pair(it, shop):
+    """便签 0.2.0 要用邮件。"""
+    shop.put("0.1.0", name="mail")
+    shop.put("0.2.0", depends=("eavekit/eavekit-plugin-mail >=0.1",), suggests=("eavekit/eavekit-plugin-clock",))
+    return it
+
+
+def test_a_group_goes_in_together(pair):
+    plan = pair.look(version="0.2.0")
+    assert [(x["name"], x["version"], x["from"], x["why"]) for x in plan["items"]] == [("mail", "0.1.0", "", "便签 要用它"), ("notes", "0.2.0", "", "你要装的")]
+    assert plan["suggests"] == ["eavekit/eavekit-plugin-clock"] and plan["versions"] == []
+    assert pair.slip(version="0.2.0")["state"] == "done" and pair.did.count("backup") == 1 and pair.asked == [None, 1] and pair.must == ["mail", "notes"]
+    now = pair.store.generation()
+    assert now["mail"]["auto"] and not now["notes"]["auto"]
+    assert "一起清的那几个" in pair.slip(do="remove", name="mail", also=["notes"])["why"]
+    assert pair.slip(do="remove", also=["mail"])["state"] == "done" and pair.store.generation() == {}
+
+
+def test_several_chosen_go_in_once(pair, shop):
+    shop.put("0.1.0", name="clock")
+    more = [{"name": n, "version": "0.1.0", "source": "main"} for n in ("clock", "mail")]
+    plan = pair.look(version="0.2.0", more=more)
+    assert [(x["name"], x["why"]) for x in plan["items"]] == [("mail", "你要装的"), ("notes", "你要装的"), ("clock", "你要装的")] and plan["more"] == more
+    assert pair.slip(version="0.2.0", more=more)["state"] == "done" and pair.did.count("backup") == 1 and pair.asked == [None, 1]
+    assert not any(x["auto"] for x in pair.store.generation().values())  # 都是自己点的，不算顺带
+
+
+def test_several_chosen_are_all_or_nothing(pair, shop):
+    shop.put("0.3.0", name="clock", protocol="0.9")
+    mail, clock = ({"name": n, "version": v, "source": "main"} for n, v in (("mail", "0.1.0"), ("clock", "0.3.0")))
+    assert "协议 0.9" in pair.look(more=[mail, clock])["why"]
+    assert "只能选一个" in pair.look(more=[{"name": "notes", "version": "0.2.0", "source": "main"}])["why"]
+    assert "没有 nope" in pair.look(more=[{**mail, "name": "nope"}])["why"]
+    pair.bad = ["mail"]
+    got = pair.slip(more=[mail])
+    assert got["state"] == "refused" and "mail 坏了" in got["why"] and pair.store.current == 0
+    pair.bad_at = ("upgrade",)
+    got = pair.slip(more=[mail])
+    assert (got["state"], got["name"], got["more"]) == ("failed", "notes", ["mail"]) and pair.store.current == 0
+
+
+def test_the_framework_goes_alone(it, shop):
+    from eavekit_manager.boot import built_in
+    a, b, c = built_in("eavekit").split(".")
+    shop.put_framework(new := f"{a}.{b}.{int(c) + 1}")
+    assert "单独更新" in it.look(more=[{"name": "eavekit", "version": new, "source": "main"}])["why"]
+
+
+def test_a_chosen_one_is_not_swept_up(pair):
+    pair.slip(version="0.2.0")
+    pair.slip(name="mail")  # 自己又点了一次，就不算顺带的了
+    assert not pair.store.generation()["mail"]["auto"]
+    assert "有人用" in pair.slip(do="remove", also=["mail"])["why"]
+
+
+def test_the_plan_must_still_be_the_same(pair, shop):
+    seen = pair.look(version="0.2.0")["digest"]
+    shop.put("0.1.1", name="mail")  # 看完单子以后，来源有了更新的邮件
+    got = pair.slip(version="0.2.0", digest=seen)
+    assert got["state"] == "refused" and "不一样" in got["why"] and pair.store.current == 0
+
+
+@pytest.mark.parametrize("where, state", [("check", "refused"), ("upgrade", "failed")])
+def test_one_bad_member_takes_the_whole_group_back(pair, where, state):
+    pair.bad, pair.bad_at = ["mail"], (where,)
+    got = pair.slip(version="0.2.0")
+    assert got["state"] == state and "mail 坏了" in got["why"] and pair.store.current == 0
+
+
+def test_those_already_broken_do_not_block_others(pair):
+    pair.fixed = [{"name": "old", "version": "0.1.0", "title": "旧的", "project": "", "essential": False, "depends": [], "suggests": [], "provides": [], "requires": []}]
+    pair.bad = ["old"]
+    assert pair.slip()["state"] == "done"
+
+
+def test_force_is_only_for_versions_and_is_written_down(it, shop):
+    shop.put("0.3.0", protocol="0.9", requires=("eavekit>=9",))
+    assert "协议 0.9" in it.look(version="0.3.0")["why"]
+    plan = it.look(version="0.3.0", force=True)
+    assert len(plan["versions"]) == 2 and it.slip(version="0.3.0", force=True)["state"] == "done"
+    assert it.store.generation()["notes"]["force"] == f"0.3.0@{VERSION}"
+    shop.put("0.4.0", requires=("nothing-here",))
+    assert "没有装" in it.look(version="0.4.0", force=True)["why"]
+    assert "force" not in it.store.generation() and it.look(force=True)["versions"] == []  # 本来就对得上的，不算强制
+
+
+def test_what_the_site_has_is_left_alone(it):
+    it.fixed = [{"name": "notes", "version": "0.0.1", "title": "便签", "project": "", "essential": False, "depends": [], "suggests": [], "provides": [], "requires": []}]
+    assert "是自带的" in it.look()["why"]
+
+
+def test_becoming_essential_is_pointed_out(it, shop):
+    it.slip()
+    shop.put("0.2.0", essential=True)
+    [x] = it.look(version="0.2.0")["items"]
+    assert x["essential"] and x["now_essential"] and x["from"] == "0.1.0"
+
+
+def test_the_door_stays_shut_when_a_new_one_did_not_start(it):
+    import asyncio
+
+    sent = []
+
+    async def app(scope, receive, send):
+        await send({"type": "lifespan.startup.complete"})
+
+    async def send(message):
+        sent.append(message["type"])
+
+    note = SimpleNamespace(title="便签")
+    for broken in ({}, {"notes": SimpleNamespace(why="坏了", plugin=note)}, {"other": SimpleNamespace(why="x", plugin=note)}):
+        asyncio.run(healthy(app, 2, it.store, "m", ("notes",), SimpleNamespace(broken=broken))({"type": "lifespan"}, None, send))
+    assert sent == ["lifespan.startup.complete", "lifespan.startup.failed", "lifespan.startup.complete"] and not it.store.opened("m")
+    assert it.store.failed("m") == "便签：坏了"
+
+
+def test_the_page_says_who_did_not_start(pair):
+    pair.says = {1: "failed"}
+    want = pair._want
+
+    def says(run, mark="", must=(), shut=False):
+        if run == 1:
+            pair.store.fail(mark, "便签：连不上")
+        return want(run, mark, must, shut)
+
+    pair._want = says
+    assert "便签：连不上" in pair.slip()["why"] and pair.store.failed("别的") == ""
+
+
+def test_not_too_often(it):
+    it.an_hour = 2
+    assert it.slip()["state"] == "done" and it.slip(do="remove")["state"] == "done"
+    got = it.slip()
+    assert got["state"] == "refused" and "已经动过 2 次" in got["why"] and "分钟以后再来" in got["why"]
+    write(it.root / "times.json", [time.time() - 4000, time.time() - 3700])
+    assert it.slip()["state"] == "done"
+
+
+def test_what_was_refused_does_not_count(it, shop):
+    it.an_hour = 1
+    it.bad = ["notes"]
+    got = it.slip()
+    assert got["state"] == "refused" and "便签：notes 坏了" in got["why"]
+    (it.root / "times.json").write_text("坏了")
+    it.bad = []
+    assert it.slip()["state"] == "done" and "已经动过 1 次" in it.slip(do="remove")["why"]
+
+
+def test_a_spoiled_framework_gives_way_to_the_built_in_one(it, monkeypatch):
+    now = {"eavekit": {"version": "0.1.99", "source": "main", "sha256": "a" * 64}}
+    monkeypatch.setattr("eavekit_manager.installer.usable", lambda *_: True)
+    it.store.use(it.store.add(now))
+    child = it._child
+    it._child = lambda what, number: SimpleNamespace(returncode=1, stderr="文件坏了") if "eavekit" in it.store.generation(number) else child(what, number)
+    it.begin()
+    assert it.store.generation() == {} and it.asked[-1] == it.store.current
+    it.store.use(it.store.add(now))
+    mine = it.store.current
+    it._child = lambda what, number: SimpleNamespace(returncode=1, stderr="别的坏了")
+    it.begin()
+    assert it.store.current == mine  # 换了也不行，就不是它的事，照原样
+
+
+def test_the_site_may_run_the_risky_part_elsewhere(it, monkeypatch):
+    ran = []
+    it.site.run_child = lambda what, number: ran.append((what, number)) or Fake._child(it, what, number)
+    assert Installer._child(it, "check", 0).returncode == 0 and ran == [("check", 0)]
+
+
+def test_a_newer_image_wins_over_what_was_updated_here(it):
+    now = {"eavekit": {"version": VERSION, "source": "main", "sha256": "a" * 64}, "manager": {"version": "0.2.9", "source": "main", "sha256": "b" * 64}}
+    it.store.use(it.store.add(now))
+    it.begin()
+    assert it.store.generation() == {} and it.store.current == 2
+
+
+def test_breaking_someone_who_was_fine_goes_back(pair, shop):
+    """更新邮件，用它的便签起不来：不能还说装好了。"""
+    pair.slip(version="0.2.0")
+    shop.put("0.1.1", name="mail")
+    pair.says = {2: "failed"}
+    got = pair.slip(name="mail", version="0.1.1")
+    assert got["state"] == "failed" and got["back"] and pair.store.current == 1
+    pair.says = {}
+    pair.slip(name="mail", version="0.1.1")
+    assert pair.must == ["mail", "notes"] and read(pair.root / "want.json", {}).get("must", "") == ""
+
+
+def test_those_the_service_said_were_down_are_not_waited_for(pair, shop):
+    pair.slip(version="0.2.0")
+    write(pair.store.slips / "runner.json", {"id": "x", "state": "up", "broken": ["notes"]})
+    shop.put("0.1.1", name="mail")
+    assert pair.slip(name="mail", version="0.1.1")["state"] == "done" and pair.must == ["mail"]
+
+
+def test_a_sleeping_dependency_is_pointed_out(pair):
+    pair.slip(name="mail")
+    pair.off = ["mail"]
+    assert pair.look(version="0.2.0")["opens"] == [{"name": "mail", "title": "邮件"}]
+
+
+@pytest.mark.parametrize("drawn", ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><script/></svg>', 7])
+def test_icons_are_cleaned_again_when_read(it, shop, monkeypatch, drawn):
+    """清单是别人写的，写给后台之前再过滤一遍，不对的当没有。"""
+    monkeypatch.setattr(bundle, "picture", lambda _: drawn)
+    shop.publish()
+    it.refresh()
+    assert [p["icon"] for p in read(it.root / "available.json")["plugins"]] == [""]
