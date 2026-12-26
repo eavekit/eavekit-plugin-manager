@@ -153,6 +153,23 @@ def test_bad_versions_go_back(world, shop):
     assert got["state"] == "refused" and "引用时出错：RuntimeError" in got["why"] and world.notes() == ("0.1.0", ["要留着"])
 
 
+def test_what_is_written_after_a_live_backup_survives(world, shop, monkeypatch):
+    """服务开着时备份，备份以后、停下以前有人写了一条，接着换坏了：退回以后那条还在。"""
+    world.install("0.1.0")
+    world.add("备份以前")
+    site = world.installer.site
+    backup, extra = site.backup, 'Column("extra", String(20))'
+    monkeypatch.setattr(site, "live_backup", True, raising=False)
+    monkeypatch.setattr(site, "backup", lambda: (backup(), world.add("备份以后"))[0])
+    shop.put("0.2.0", column=f", {extra}", start='raise RuntimeError("起不来")')
+    got = world.install("0.2.0")
+    assert got["state"] == "failed" and got["back"] and not got["restored"] and world.notes() == ("0.1.0", ["备份以前", "备份以后"])
+    shop.put("0.2.1", column=f", {extra}")
+    got = world.install("0.2.1")
+    assert got["state"] == "done" and world.notes() == ("0.2.1", ["备份以前", "备份以后", "备份以后"])
+    assert "stop" not in got["took"] and {"backup", "restart"} <= {*got["took"]}
+
+
 def test_one_way_versions_cannot_go_back(world, shop):
     world.install("0.1.0")
     shop.put("0.2.0", steps='Migration("mark", lambda c: None, when="start"),')

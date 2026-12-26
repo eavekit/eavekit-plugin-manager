@@ -26,6 +26,7 @@ class Fake(Installer):
     def __init__(self, root, sources, **more):
         super().__init__("lab_site", root, sources, **more)
         self.asked, self.says, self.one_way, self.upgrade, self.did = [], {}, [], 0, []
+        self.busy = []
         self.fixed, self.replace, self.bad, self.bad_at, self.off = [], {}, [], ("check", "upgrade"), []
         self.site = SimpleNamespace(backup=lambda: self.did.append("backup") or "b1", restore=lambda b: self.did.append(f"restore {b}"))
 
@@ -38,8 +39,8 @@ class Fake(Installer):
         self.did.append(f"{what} {number}")
         mine = [self.store.about(n, x) for n, x in self.store.generation(number).items()]
         bad = {n: f"{n} 坏了" for n in self.bad if any(p["name"] == n for p in [*mine, *self.fixed])}
-        out = {"pending": False, "one_way": self.one_way, "framework": VERSION, "protocol": PROTOCOL, "replace": self.replace}
-        out |= {"off": self.off, "plugins": [*self.fixed, *mine], "broken": bad if what in self.bad_at else {}}
+        out = {"pending": number != self.store.current, "one_way": self.one_way, "framework": VERSION, "protocol": PROTOCOL, "replace": self.replace}
+        out |= {"off": self.off, "plugins": [*self.fixed, *mine], "broken": bad if what in self.bad_at else {}, "busy": what == "upgrade" and bool(self.busy and self.busy.pop())}
         return SimpleNamespace(returncode=self.upgrade if what == "upgrade" else 0, stdout=json.dumps(out), stderr="坏了")
 
     def look(self, name="notes", version="0.1.0", source="main", force=False, more=()):
@@ -83,8 +84,74 @@ def it(tmp_path, shop):
 
 
 def test_the_plain_way(it):
-    assert it.slip()["state"] == "done" and it.asked == [None, 1] and it.did == ["check 0", "check 0", "check 1", "backup", "upgrade 1", "check 1"] and it.store.current == 1
+    assert it.slip()["state"] == "done" and it.asked == [None, 1] and it.did == ["check 1", "backup", "upgrade 1"] and it.store.current == 1
     assert it.store.about("notes", it.store.generation()["notes"])["version"] == "0.1.0" and not it.half_file.exists()
+
+
+def test_each_generation_is_tried_once(it, shop):
+    """试一次要好几秒：同一代只试一次。后台没说哪些停用着的，才为它再看。"""
+    it._look()
+    it.did.clear()
+    write(it.store.wish, {"id": "a" * 16, "at": int(time.time()), "do": "install", "name": "notes", "version": "0.1.0", "source": "main", "off": []})
+    it.step()
+    assert it.did == [] and it.store.planned()["state"] == "ready"
+    it.look()
+    assert it.did == ["check 0"]
+
+
+def test_what_was_already_broken_is_looked_at_again(it):
+    """记着的说都好好的，其实后来坏了：再看一次，不怪到新装的头上。"""
+    it.fixed = [{"name": "old", "version": "0.1.0", "title": "旧的", "project": "", "essential": False, "depends": [], "suggests": [], "provides": [], "requires": []}]
+    it._look()
+    it.bad = ["old"]
+    digest = it.look()["digest"]
+    it._tried = (0, {**it._tried[1], "broken": {}})
+    assert it.slip(digest=digest)["state"] == "done"
+
+
+def test_additive_ones_are_done_before_the_short_stop(it, shop):
+    """站点说服务开着也能备份：先备份、升级，再换。一直没停过的，出了事也不用重启它。"""
+    it.site.live_backup = True
+    got = it.slip()
+    assert got["state"] == "done" and it.asked == [1] and it.did == ["check 1", "backup", "upgrade 1"]
+    assert got["took"].keys() == {"check", "backup", "upgrade", "restart"} and read(it.root / "took.json") == got["took"]
+    shop.put("0.2.0")
+    it.asked, it.upgrade = [], 1
+    write(it.root / "want.json", {"id": "w", "run": 1})
+    write(it.store.slips / "runner.json", {"id": "w", "state": "up"})
+    got = it.slip(version="0.2.0")
+    assert got["state"] == "failed" and got["back"] and it.asked == [] and it.store.current == 1 and not it.half_file.exists()
+    it.upgrade, it.one_way = 0, ["notes"]  # 旧版受不了的，照旧先停
+    assert it.slip(version="0.2.0")["state"] == "done" and it.asked == [None, 3] and it.did[:3] == ["check 3", "backup", "upgrade 3"]
+
+
+def test_a_failed_live_one_never_puts_the_backup_back(it, shop):
+    """开着备份的：备份以后别人写的评论不能丢。退回只换代码，不恢复数据库。"""
+    it.site.live_backup, it.says = True, {1: "failed"}
+    got = it.slip()
+    assert got["state"] == "failed" and got["back"] and not got["restored"] and it.asked == [1, 0]
+    assert it.did == ["check 1", "backup", "upgrade 1"]
+
+
+def test_a_table_in_use_is_upgraded_after_stopping(it):
+    """等不到锁，就先停下再升级，不让后台一直排队。"""
+    it.site.live_backup, it.busy = True, [True]
+    assert it.slip()["state"] == "done" and it.asked == [None, 1] and it.did == ["check 1", "backup", "upgrade 1", "upgrade 1"]
+
+
+def test_died_before_the_stop(it):
+    it.slip()
+    write(it.half_file, {"id": "a", "do": "install", "name": "notes", "version": "0.2.0", "old": 1, "new": 2, "one_way": [],
+                         "step": "before", "saved": None, "mark": "m", "must": ["notes"]})
+    fresh = it.boot()
+    assert None not in fresh.asked and fresh.store.current == 1 and fresh.store.told()["back"] and not fresh.half_file.exists()
+
+
+def test_steps_are_told_while_working(it, monkeypatch):
+    told, tell = [], it.store.tell
+    monkeypatch.setattr(it.store, "tell", lambda **what: told.append(what) or tell(**what))
+    it.slip()
+    assert [x.get("step") for x in told] == [None, "check", "stop", "backup", "upgrade", "restart", None] and told[-1]["state"] == "done"
 
 
 # ---------------------------------------------------------------- 断在各处

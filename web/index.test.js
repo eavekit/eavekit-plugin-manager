@@ -102,3 +102,9 @@ test('换线路、测线路不用验证身份', async () => {
   await manager.testLines()
   assert.deepEqual(asked, [['/manager/line', { mirror: 'gh-proxy.com' }], ['/manager/line/test', undefined]])
 })
+test('做到哪一步，边等边说', async () => {
+  const states = [{ id: 'old', state: 'done' }, { id: 'x', state: 'working', step: 'backup' }, { id: 'x', state: 'working', step: 'restart' }, { id: 'x', state: 'done' }], seen = []
+  const api = { post: async () => ({ id: 'x' }), get: async () => ({ last: states.shift() }) }
+  await createManager({ api }, { wait: async () => {} }).install({ id: 'p', items: [] }, x => seen.push(x.step))
+  assert.deepEqual(seen, ['backup', 'restart'])
+})

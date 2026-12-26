@@ -123,7 +123,9 @@ class Store:
         shutil.rmtree(temp, ignore_errors=True)
         for f, body in files.items():
             (temp / f).parent.mkdir(parents=True, exist_ok=True)
-            _put(temp / f, body)
+            (temp / f).write_bytes(body)
+        for f in files:  # 都写完再一起落盘，比写一个落一个快
+            _settle(temp / f)
         for d in (*(p for p in temp.rglob("*") if p.is_dir()), temp):
             _settle(d)
         shutil.rmtree(home, ignore_errors=True)

@@ -67,7 +67,7 @@ class Manager(Plugin):
     title = "插件管理"
     tags = ("后台",)
     protocol = "0.1"
-    version = "0.8.1"
+    version = "0.8.2"
     project = "eavekit/eavekit-plugin-manager"
     essential = True
     needs = ("step_up",)
@@ -202,12 +202,12 @@ class Manager(Plugin):
             """想装这一版，`more` 是要一起装的另外几个：先算出要一起动哪些。算好以后 `GET /manager/plan` 的 `id` 就是返回的这个"""
             if body.more and body.force:
                 raise HTTPException(422, "强制安装每次只能选择一个插件")
-            return {"id": self._free().plan(do="install", **body.model_dump())}
+            return {"id": self._free().plan(do="install", off=kit.turned_off(), **body.model_dump())}
 
         @api.post("/link", status_code=202)
         def link(body: Link, me=change):
             """贴一个 .eave 或 GitHub 发布页的地址：取下来核对签名，再和 `/plan` 一样算单子。作者没登记过的，单子里 `author` 是作者的公钥和指纹"""
-            return {"id": self._free().plan(do="link", url=body.url)}
+            return {"id": self._free().plan(do="link", off=kit.turned_off(), url=body.url)}
 
         def shop(db, me, request, do: str, what: str, name: str, detail: str = "", **more) -> dict:
             return self._ask(db, me, request, f"plugin.{do}", what, detail, (), do=do, name=name, **more)

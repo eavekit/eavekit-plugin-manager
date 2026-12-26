@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 
 DB = os.environ.get("EAVEKIT_TEST_DB", "")
 pytestmark = pytest.mark.skipif(not DB or not shutil.which("pg_dump") or not shutil.which("psql"), reason="没有 PostgreSQL 或它的工具")
@@ -67,3 +68,25 @@ def test_unknown_url_options_are_not_dropped(pg, monkeypatch):
     monkeypatch.setenv("OWNER_URL", os.environ["OWNER_URL"] + "?nope=1")
     with pytest.raises(RuntimeError, match="nope"):
         pg.backup()
+
+
+def test_a_table_in_use_does_not_block_for_long(pg, tmp_path):
+    """服务开着时加列：表正被占着，最多等两秒就算了，别让后台一直排队。"""
+    import time
+
+    from eavekit_manager.child import patient
+
+    pg.go("CREATE TABLE a (t text)")
+    engine = create_engine(DB)
+    busy = patient(engine)
+    with pg.engine.connect() as using:
+        using.execute(text("SELECT * FROM a"))  # 事务没结束，表一直占着
+        began = time.monotonic()
+        with pytest.raises(OperationalError), engine.begin() as c:
+            c.execute(text("ALTER TABLE a ADD COLUMN n int"))
+        assert busy and time.monotonic() - began < 4
+    busy.clear()
+    with engine.begin() as c:
+        c.execute(text("ALTER TABLE a ADD COLUMN n int"))
+    assert not busy
+    engine.dispose()

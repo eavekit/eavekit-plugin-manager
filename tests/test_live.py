@@ -299,3 +299,36 @@ def test_room_for_files_is_tried_before_installing(tmp_path):
     host.data_dir = refuse
     assert "data_folder" in no_room(kit, {}, new)["disk"] and no_room(kit, new, new) == {}  # 装着的不试
     host.engine().dispose()
+
+
+def test_long_polls_end_when_the_service_stops():
+    """挂着等消息的，停的时候马上回 503。已经开始答的让它答完，别的地址不管。"""
+    import asyncio
+
+    from eavekit_manager.child import leaving_polls
+
+    async def go(path, speak=False):
+        leaving, sent, held = asyncio.Event(), [], []
+
+        async def app(scope, receive, send):
+            if speak:
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+            try:
+                await asyncio.sleep(0.3)
+            except asyncio.CancelledError:
+                held.append("cut")
+                raise
+            sent.append("end")
+
+        async def send(message):
+            sent.append(message.get("status", "body"))
+
+        run = asyncio.ensure_future(leaving_polls(app, ["/transfer/poll"], leaving)({"type": "http", "path": path}, None, send))
+        await asyncio.sleep(0.05)
+        leaving.set()
+        await run
+        return sent, held
+
+    assert asyncio.run(go("/api/transfer/poll")) == ([503, "body"], ["cut"])
+    assert asyncio.run(go("/transfer/poll", speak=True)) == ([200, "end"], [])
+    assert asyncio.run(go("/transfer/peers")) == (["end"], [])

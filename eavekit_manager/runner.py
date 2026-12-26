@@ -60,7 +60,7 @@ class Runner:
                     return True
             except (OSError, ValueError, http.client.HTTPException):
                 pass
-            time.sleep(0.1)
+            time.sleep(0.05)
         return False
 
     def shut(self) -> None:
@@ -109,7 +109,7 @@ class Runner:
         try:
             while not self.done.is_set():
                 self.step()
-                self.done.wait(0.2)
+                self.done.wait(0.1)
         finally:
             self.stop()
             self.sock.close()

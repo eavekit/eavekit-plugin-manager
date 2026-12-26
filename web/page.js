@@ -7,7 +7,7 @@ export const createPage = (host, options = {}) => {
   const verify = host.verify && (async what => { s.away = true; try { return await host.verify(what) } finally { s.away = false } })
   const manager = createManager({ api: host.api, verify }, options)
   const may = host.can?.('manager:install') ?? true
-  const s = reactive({ away: false, picked: {}, tab: 'here', plugins: [], can: false, list: [], bad: [], names: {}, at: 0, busy: '', said: '', wrong: false, ask: null, find: '', tag: '', page: 1, size: 10, also: true, turning: '', failed: null, sources: [], authors: [], from: '', url: '', called: '', open: '', back: 0, lost: {}, github: null, line: '', shop: { name: '', url: '', key: '' } })
+  const s = reactive({ away: false, spent: 0, picked: {}, tab: 'here', plugins: [], can: false, list: [], bad: [], names: {}, at: 0, busy: '', said: '', wrong: false, ask: null, find: '', tag: '', page: 1, size: 10, also: true, turning: '', failed: null, sources: [], authors: [], from: '', url: '', called: '', open: '', back: 0, lost: {}, github: null, line: '', shop: { name: '', url: '', key: '' } })
   const say = (text, wrong = false) => { s.said = text; s.wrong = wrong }
   // 截图在清单后面才到，到了再看一眼
   let gone = false, watching = false
@@ -36,11 +36,23 @@ export const createPage = (host, options = {}) => {
   }
   // 设置的表单是站点的，这里只放一个按钮。站点没给，或者这个插件没有设置，就不放。每次画的时候都重新问
   const settable = name => !!options.settings && !!options.settable?.(name)
+  // 做到哪一步、用了几秒。后台停着的那几秒问不到，照最后听到的那一步接着数
+  const STEPS = { check: '检查兼容性', stop: '停止后台', backup: '备份', upgrade: '升级数据库', restart: '重启后台' }
+  const clock = () => {
+    const mine = s.ask, began = Date.now(), tick = () => { if (!gone && s.ask === mine) { s.spent = Math.round((Date.now() - began) / 1000); setTimeout(tick, 1000) } }
+    tick()
+  }
+  const progress = last => { if (s.ask?.kind === 'busy' && last.step) Object.assign(s.ask, { step: last.step, usual: last.usual ?? {} }) }
+  const lasted = () => {
+    const usual = Math.round(Object.values(s.ask.usual ?? {}).reduce((a, b) => a + b, 0))
+    return h('p', { class: 'eave-spent', 'aria-hidden': true }, `已用 ${s.spent} 秒${usual > s.spent ? `，预计约 ${usual} 秒` : ''}`)
+  }
   // 真的动手：弹窗换成“正在”，做完在同一个弹窗里说结果。中途收起了，有结果时再弹出来
   const act = (name, title, does, good, what, one) => run(name, async () => {
     const bad = `${title}${does}失败`
-    s.ask = { kind: 'busy', title: `正在${does}${title}` }
-    try { await told(good, bad, await what()) } catch (e) { ended(bad, e.message, true) }
+    s.ask = { kind: 'busy', title: `正在${does}${title}`, step: '', usual: {} }
+    clock()
+    try { await told(good, bad, await what(progress)) } catch (e) { ended(bad, e.message, true) }
     if (one && !s.ask.bad) s.ask.fresh = name // 只装了一个的，接着就能去设置
   })
   // 开关等真的改好了才拨过去，没成就弹回来，原因写在那一行：手机上往下翻了，看不到最上面那句
@@ -56,6 +68,7 @@ export const createPage = (host, options = {}) => {
     const mine = Symbol('单子')
     let next
     s.ask = { kind: 'look', title, mine }
+    clock()
     try {
       const plan = await what()
       next = plan.state !== 'refused' ? { kind: 'plan', plan, link } : plan.author ? { kind: 'stranger', ...plan.author, why: plan.why } : { kind: 'done', title: '无法安装', text: plan.why, bad: true }
@@ -65,12 +78,12 @@ export const createPage = (host, options = {}) => {
   const look = (p, version, source, force = false) => run(p.name, () => reckon(`${p.title} ${version}`, () => manager.plan({ name: p.name, version, source, force })))
   // 勾了几个的，一张单子、确认一次、停一次
   const together = all => run('together', () => reckon(`所选的 ${all.length} 个插件`, () => { const [first, ...more] = all; return manager.plan({ ...first, more }) }))
-  const install = (plan, title, does) => act(plan.name, title, does, `${title}已${does}`, async () => {
-    const last = await manager.install(plan)
+  const install = (plan, title, does) => act(plan.name, title, does, `${title}已${does}`, async seen => {
+    const last = await manager.install(plan, seen)
     if (last.state === 'done') s.picked = Object.fromEntries(Object.entries(s.picked).filter(([, x]) => !plan.items.some(y => y.name === x.name))) // 没装的还勾着
     return last
   }, does === '安装' && !plan.more?.length)
-  const remove = p => act(p.name, ` ${p.title} `, '卸载', `${p.title} 已卸载，数据已保留`, () => manager.remove(p.name, p.title, s.also ? p.lone : []))
+  const remove = p => act(p.name, ` ${p.title} `, '卸载', `${p.title} 已卸载，数据已保留`, seen => manager.remove(p.name, p.title, s.also ? p.lone : [], seen))
   const refresh = () => run('refresh', async () => {
     const before = (await manager.available()).at // 页面上记着的可能旧了，不能拿来比
     await manager.refresh()
@@ -161,7 +174,7 @@ export const createPage = (host, options = {}) => {
     }
   }
   const popup = {
-    look: () => ({ title: s.ask.title, body: [h('p', { role: 'status' }, '正在检查，请稍候。')], no: '取消' }),
+    look: () => ({ title: s.ask.title, body: [h('p', { role: 'status' }, '正在检查，请稍候。'), s.spent > 1 && lasted()], no: '取消' }),
     plan,
     out: () => {
       const p = s.ask.plugin
@@ -178,7 +191,7 @@ export const createPage = (host, options = {}) => {
       title: '未信任的作者', body: [h('p', s.ask.why), h('p', '信任后，可以安装此作者签名的所有插件。请先向作者本人核对指纹。'), field('名称', s.called, v => { s.called = v }, { maxlength: 40, pattern: '[\\p{L}\\p{N}_.\\-]+' })],
       yes: '信任此作者', go: welcome
     }),
-    busy: () => ({ title: s.ask.title, body: [h('p', { role: 'status' }, '后台将中断几秒，完成后在此显示结果。')], no: '隐藏' }),
+    busy: () => ({ title: s.ask.title, body: [h('p', { role: 'status' }, STEPS[s.ask.step] ? `正在${STEPS[s.ask.step]}` : '后台将中断几秒，完成后在此显示结果。'), lasted()], no: '隐藏' }),
     done: () => ({ title: s.ask.title, bad: s.ask.bad, body: [h('p', { role: 'status' }, s.ask.text)], no: '关闭',
       ...(s.ask.fresh && settable(s.ask.fresh) ? { yes: '打开设置', go: () => { const { fresh } = s.ask; s.ask = null; nextTick(() => options.settings(fresh)) } } : {}) })
   }

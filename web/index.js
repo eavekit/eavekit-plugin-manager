@@ -15,22 +15,24 @@ export const createManager = (host, { wait = sleep } = {}) => {
     }
   }
   // 等安装的一方做完，中间服务会重启几秒，连不上就接着等
-  const settled = async id => {
-    for (let n = 0; n < 600; n++) {
-      await wait(1000)
+  // seen 每次看到还没做完时调，last.step 是做到哪一步，last.usual 是上次各步用了几秒
+  const settled = async (id, seen) => {
+    for (let n = 0; n < 1200; n++) {
+      await wait(500)
       try {
         const { last } = await api.get('/manager')
         if (last.id === id && last.state !== 'working') return last
+        if (last.id === id) seen?.(last)
       } catch (e) { if (e.status && ![502, 503, 504].includes(e.status)) throw e }
     }
     throw new Error('等待超时，请查看安装程序的日志')
   }
   // 单子由安装的一方算，等到自己要的那张
   const planned = async ({ id }) => {
-    for (let n = 0; n < 400; n++) {
+    for (let n = 0; n < 700; n++) {
       const got = await api.get('/manager/plan')
       if (got.id === id) return got
-      await wait(500)
+      await wait(300)
     }
     throw new Error('检查超时，请查看安装程序的日志')
   }
@@ -57,8 +59,8 @@ export const createManager = (host, { wait = sleep } = {}) => {
     line: mirror => change('', '/manager/line', { mirror }),
     testLines: () => change('', '/manager/line/test'),
     // 照看过的那张单子装，单子变了会拒绝
-    install: async plan => settled((await sure(`安装 ${plan.items.map(x => `${x.title} ${x.version}`).join('、')}`, () => api.post('/manager/install', { plan: plan.id }))).id),
-    remove: async (name, title = name, also = []) => settled((await sure(`卸载 ${[title, ...also].join('、')}`, () => api.post(`/manager/${name}/remove`, { also }))).id)
+    install: async (plan, seen) => settled((await sure(`安装 ${plan.items.map(x => `${x.title} ${x.version}`).join('、')}`, () => api.post('/manager/install', { plan: plan.id }))).id, seen),
+    remove: async (name, title = name, also = [], seen) => settled((await sure(`卸载 ${[title, ...also].join('、')}`, () => api.post(`/manager/${name}/remove`, { also }))).id, seen)
   }
 }
 

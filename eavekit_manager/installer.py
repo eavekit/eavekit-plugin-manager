@@ -1,4 +1,7 @@
-"""安装的一方：核对 → 装到新文件夹 → 用新的一代试装配 → 请守着的停下 → 备份 → 升级数据库 → 请它起新的。哪一步不行就退回旧的一代。
+"""安装的一方：核对 → 装到新文件夹 → 用新的一代试装配 → 备份 → 升级数据库 → 请守着的换上新的。哪一步不行就退回旧的一代。
+
+旧版受得了的升级，趁服务还开着就备份和升级，只在换上那几秒停。受不了的，或者站点没说开着也能备份，照旧先停下再做。
+开着做的这种，退回时只换回旧代码，从不拿备份盖数据库，备份以后别人写进来的都在；多出来的表和列留着，旧代码用不到。
 
 能改表结构的数据库账号、来源的地址和公钥只有它有。它不收网络请求，只看后台留的条子，签名由它自己核对，后台说的不算。
 
@@ -37,6 +40,7 @@ SHOPS = ("source-add", "source-on", "source-off", "source-drop", "author-add", "
 LINES = ("line", "line-test")  # 换线路、测线路，别的都不动
 OURS = (FRAMEWORK, "eavekit/eavekit-plugin-manager")  # 换个名字、照抄项目名的也不行
 LOOK = 60  # 看一遍在后台加的来源，一共最多花这么多秒
+STEPS = {"check": "核对和试装配", "stop": "停下服务", "backup": "备份", "upgrade": "升级数据库", "restart": "换上新的"}
 STUCK = "服务无法停止，数据库未更改。请在服务器上处理"
 
 
@@ -50,6 +54,10 @@ class Installer:
         self.sources = self.shops.written  # 配置文件里的
         self.site, self.prefer, self.an_hour = site(module), dict(prefer or {}), an_hour
         self._seen: dict[str, Any] = {}  # 现在这一代试装配出来的样子
+        self._tried: tuple[int, dict[str, Any]] = (-1, {})  # 哪一代试过了、是什么样。试一次要起一个进程把插件全引用一遍，好几秒
+        self._listed: dict[str, dict[str, Any]] = {}  # 刚看过的各家清单
+        self._doing: tuple[dict[str, Any], str, float] | None = None  # 正在做哪一步、从什么时候开始
+        self._took: dict[str, float] = {}
         self.done = threading.Event()
         self.store.make()
         self.half_file = root / "changing.json"
@@ -77,7 +85,7 @@ class Installer:
         while time.monotonic() < until and not self.done.is_set():
             if (got := read_slip(self.store.slips / "runner.json")).get("id") == slip:
                 return str(got.get("state"))
-            time.sleep(0.1)
+            time.sleep(0.05)
         return ""
 
     def _is_up(self, number: int) -> bool:
@@ -98,10 +106,11 @@ class Installer:
 
     def _offers(self) -> tuple[list[Item], dict[str, str]]:
         """各个来源里有什么，和哪些来源没看成、为什么。"""
-        out, bad, until = [], {}, time.monotonic() + LOOK
+        out, bad, until, self._listed = [], {}, time.monotonic() + LOOK, {}
         for name, source in self.shops.live().items():
             try:
-                rows = self._index(source, until)["plugins"]
+                self._listed[name] = self._index(source, until)
+                rows = self._listed[name]["plugins"]
                 for r in rows:
                     if name in self.sources or r["name"] not in CORE and r["project"] not in OURS:  # 框架和插件管理自己只认配置文件里的来源
                         out.append(Item.of(r, name, source.called, r.get("by", "") if name == LINK else source.key))
@@ -203,9 +212,12 @@ class Installer:
 
     # ---------------- 先算清楚要动哪些 ----------------
 
-    def _look(self) -> dict[str, Any]:
-        """现在这一代的样子：装着哪些、用着哪一版框架、哪些没启动。"""
-        self._seen = self._check(self.store.current)
+    def _look(self, again: bool = False) -> dict[str, Any]:
+        """现在这一代的样子：装着哪些、用着哪一版框架、哪些没启动。同一代的代码不会变，试过就记着，again 是重新试一次。"""
+        now = self.store.current
+        if again or self._tried[0] != now:
+            self._tried = now, self._check(now)
+        self._seen = self._tried[1]
         return self._seen
 
     def _have(self, now: Mapping[str, Any], got: Mapping[str, Any]) -> list[Item]:
@@ -272,13 +284,15 @@ class Installer:
         out = {"items": items, "suggests": plan.suggests, "versions": soft, "framework": framework, "generation": self.store.current}
         out |= {"unsure": [old[n].called for n in plan.unsure]}
         out["stops"] = [{"name": n, "title": old[n].called, "why": why, "because": because} for n, (why, because) in plan.stops.items()]
-        opens = [{"name": n, "title": old[n].called} for n in _asleep(plan, have, got["off"], got["replace"])]
+        opens = [{"name": n, "title": old[n].called} for n in _asleep(plan, have, ask.get("off", got["off"]), got["replace"])]
         # 先打开哪些不算进指纹：确认以后后台就把它们打开了，再算一遍自然没有了
         return {**out, "opens": opens, "digest": hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()}
 
     def plan(self, ask: Mapping[str, Any]) -> None:
         what, more = {k: ask[k] for k in ("id", "name", "version", "source", "force", "more")}, {}
         try:
+            if "off" not in ask:  # 后台没说哪些停用着，自己去看
+                self._look(again=True)
             if ask["do"] == "link":  # 先取下来核对，后面和从来源装一样
                 got = self.shops.paste(ask["url"], have=self.store.generation())
                 what |= {"name": got["name"], "version": got["version"], "source": LINK}
@@ -309,11 +323,10 @@ class Installer:
         group = self._group(ask)
         if group["digest"] != ask["digest"]:
             raise Refused("来源或已安装的插件有变化，与已确认的计划不一致，请重新确认")
-        out, listed, asked = dict(now), {}, {ask["name"], *(x["name"] for x in ask["more"])}
+        out, asked = dict(now), {ask["name"], *(x["name"] for x in ask["more"])}
         for x in group["items"]:
             source = self.shops.live()[x["source"]]
-            listed.setdefault(source.name, self._index(source))
-            which = source, listed[source.name], x["name"], x["version"]
+            which = source, self._listed[source.name], x["name"], x["version"]
             data = self.shops.through(lambda get, which=which: fetch_bundle(*which, get), source, self.get)
             told = about(data)
             if x["name"] not in now and x["name"] not in CORE and taken(told["module"]):
@@ -334,14 +347,18 @@ class Installer:
 
     def change(self, ask: dict[str, Any]) -> None:
         what = {k: ask.get(k) for k in ("id", "do", "name", "version")} | {"more": [x["name"] for x in ask.get("more", ())]}
+        self._took, self._doing = {}, None
         try:
             times = self._not_too_often()
+            self._at(what, "check")
             # 原来就坏着的不算：试装配看得出来的，和正跑着的服务说没启动的
             old = {*self._look()["broken"], *map(str, read_slip(self.store.slips / "runner.json").get("broken") or [])}
             after, stops = self._next(ask)
             new = self.store.add(after)
             got = self._check(new)
             called = {p["name"]: p["title"] or p["name"] for p in got["plugins"]}
+            if got["broken"].keys() - old - stops:  # 记着的可能旧了，说它弄坏了别的之前，再看一次是不是原来就坏的
+                old |= {*self._look(again=True)["broken"]}
             if worse := [f"{called.get(n, n)}：{why}" for n, why in got["broken"].items() if n not in old and n not in stops]:  # 事先说好会停的也不算
                 raise Refused("；".join(worse))
         except (Refused, OSError, subprocess.TimeoutExpired) as e:
@@ -352,7 +369,7 @@ class Installer:
         fresh = {n for n, x in after.items() if now.get(n) != x}
         # 换之前好好的，换完也要都起来：更新一个，不能把用它的弄坏了还说装好了
         must = sorted(fresh | {p["name"] for p in got["plugins"] if p["name"] not in old | stops})
-        self._switch({**what, "old": self.store.current, "new": new, "one_way": got["one_way"], "must": must})
+        self._switch({**what, "old": self.store.current, "new": new, "one_way": got["one_way"], "must": must}, got)
 
     def _shop(self, ask: Mapping[str, Any]) -> None:
         """改从哪里装，插件不动。"""
@@ -380,19 +397,70 @@ class Installer:
             raise Refused(f"一小时内已操作 {len(times)} 次，请在 {int((times[0] + 3600 - now) / 60) + 1} 分钟后重试")
         return times
 
-    def _switch(self, half: dict[str, Any]) -> None:
-        began = time.monotonic()
-        half |= {"step": "stop", "saved": None, "mark": secrets.token_hex(8)}
+    def _at(self, what: Mapping[str, Any], step: str) -> None:
+        """做到哪一步，写给页面看，用了多久记进日志。空的是都做完了。usual 是上次各步用了几秒。"""
+        now = time.monotonic()
+        if self._doing:
+            _, last, began = self._doing
+            self._took[last] = round(now - began, 1)
+            log.info("%s 用了 %.1f 秒", STEPS[last], now - began)
+        self._doing = (dict(what), step, now) if step else None
+        if step and what.get("do") != "boot":
+            self.store.tell(**{k: what.get(k) for k in ("id", "do", "name", "version", "more")}, state="working", step=step, usual=read(self.root / "took.json", {}))
+
+    def _switch(self, half: dict[str, Any], got: dict[str, Any]) -> None:
+        """got 是新的一代试装配出来的样子。"""
+        live = not half["one_way"] and half["do"] != "boot" and getattr(self.site, "live_backup", False)  # 服务开着就能备份、升级
+        half |= {"step": "before" if live else "stop", "saved": None, "mark": secrets.token_hex(8)}
         write(self.half_file, half)
-        if self._want(None) != "stopped":
-            return self._back(half, "后台停止失败")
+        began = time.monotonic()
+        if not live:
+            self._at(half, "stop")
+            if self._want(None) != "stopped":
+                return self._back(half, "后台停止失败")
+        self._at(half, "backup")
         try:
             half["saved"] = self.site.backup()
         except Exception as e:
             log.exception("备份失败")
             return self._back(half, f"备份失败：{type(e).__name__}")
-        half["step"] = "upgrade"
+        if got["pending"]:
+            if not live:
+                half["step"] = "upgrade"
+                write(self.half_file, half)
+            self._at(half, "upgrade")
+            if (did := self._upgrade(half)) and did.get("busy"):  # 有人正用着那张表，等不到。别让后台一直排队，停下来再做
+                log.info("要改的表正在使用，先停下服务再升级数据库")
+                live, half["step"], began = False, "stop", time.monotonic()
+                write(self.half_file, half)
+                self._at(half, "stop")
+                if self._want(None) != "stopped":
+                    return self._back(half, "后台停止失败")
+                half["step"] = "upgrade"
+                write(self.half_file, half)
+                self._at(half, "upgrade")
+                did = self._upgrade(half)
+            if did is None:
+                return None  # 已经退回了
+            if worse := [did["broken"][n] for n in half["must"] if n in did["broken"]]:
+                return self._back(half, "；".join(worse))
+        self._at(half, "restart")
+        if live:
+            began = time.monotonic()
+        half["step"] = "start"  # 从这里起，新的随时可能已经对外开了
         write(self.half_file, half)
+        if self._want(half["new"], half["mark"], half["must"]) != "up":
+            why = self.store.failed(half["mark"])
+            return self._back(half, f"安装后服务启动失败：{why}" if why else "安装后服务启动失败，原因见服务日志")
+        stopped = round(time.monotonic() - began, 1)
+        self._at(half, "")
+        self._tried = half["new"], got
+        if half["do"] != "boot":
+            write(self.root / "took.json", self._took)
+        self._finish(half, stopped=stopped, took=self._took)
+
+    def _upgrade(self, half: dict[str, Any]) -> dict[str, Any] | None:
+        """升级数据库，返回哪些没升成。整个没成的当场退回，返回空。"""
         try:
             done = self._child("upgrade", half["new"])
         except subprocess.TimeoutExpired:
@@ -400,15 +468,7 @@ class Installer:
         if done.returncode:
             log.error("数据库升级失败：\n%s", done.stderr)
             return self._back(half, f"数据库升级失败：{_last(done.stderr)}")
-        failed = json.loads(done.stdout.strip().splitlines()[-1])["broken"]
-        if worse := [failed[n] for n in half["must"] if n in failed]:
-            return self._back(half, "；".join(worse))
-        half["step"] = "start"  # 从这里起，新的随时可能已经对外开了
-        write(self.half_file, half)
-        if self._want(half["new"], half["mark"], half["must"]) != "up":
-            why = self.store.failed(half["mark"])
-            return self._back(half, f"安装后服务启动失败：{why}" if why else "安装后服务启动失败，原因见服务日志")
-        self._finish(half, stopped=round(time.monotonic() - began, 1))
+        return json.loads(done.stdout.strip().splitlines()[-1])
 
     def _finish(self, half: dict[str, Any], **more: Any) -> None:
         """新的起来了，记成现在用的。"""
@@ -419,7 +479,7 @@ class Installer:
         self.half_file.unlink()
         # 以后服务自己重启，偶尔起不来的就跳过，不用再等它们都好
         write(self.root / "want.json", {**read(self.root / "want.json", {}), "must": ""})
-        self._result(half, state="done", stopped=more.get("stopped", 0), saved=half["saved"])
+        self._result(half, state="done", stopped=more.get("stopped", 0), took=more.get("took", {}), saved=half["saved"])
         self.store.tidy()
         self._refresh_after()
 
@@ -428,6 +488,7 @@ class Installer:
 
         停不下来、恢复没成、或者新的开过门又起不来的，留着 changing.json，过一会儿再试，这期间不接新的事。"""
         restored = False
+        self._doing = None
         if half["step"] == "start" and half["one_way"] and self.store.opened(half["mark"]):
             log.error("%s。新的已经对外开过，不能拿旧备份盖掉新数据，备份是 %s", why, half["saved"])
             why = f"{why}。服务曾启动过，可能已产生新数据，因此未自动回退，将每分钟重试启动。请在服务器上处理"
@@ -443,9 +504,10 @@ class Installer:
                 log.exception("数据库没有恢复回去。修法：查清上面的原因，用备份 %s 恢复，再重启安装的一方", half["saved"])
                 self._want(None, shut=True)
                 return self._result(half, state="failed", why=f"{why}。数据库恢复失败，服务已停止", back=False, restored=False, saved=half["saved"])
+        untouched = half["step"] == "before" and self._is_up(half["old"])  # 还没停过，旧的一直开着，不用重启它
         half["step"] = "stop"  # 数据库已经是旧的样子，再断电也不用再恢复一次
         write(self.half_file, half)
-        fine = self._want(half["old"]) == "up"
+        fine = untouched or self._want(half["old"]) == "up"
         self.half_file.unlink()
         log.error("%s，%s", why, "已退回" if fine else "退回以后旧的也没起来，要人来看")
         self._result(half, state="failed", why=why, back=fine, restored=restored, saved=half["saved"])
@@ -487,7 +549,7 @@ class Installer:
             log.error("服务装不起来：%s。多半是站点升级以后，后台装的插件也要更新", e)
             got = {"pending": False}
         if got["pending"]:  # 站点自己升级了，表也由这里改，一样先备份
-            self._switch({"id": "", "do": "boot", "name": "", "version": "", "old": now, "new": now, "one_way": got["one_way"], "must": []})
+            self._switch({"id": "", "do": "boot", "name": "", "version": "", "old": now, "new": now, "one_way": got["one_way"], "must": []}, got)
         elif not self._is_up(now) and self._want(now) != "up":
             log.error("服务起不来，看它的日志")
 
@@ -517,12 +579,14 @@ class Installer:
         if do in LINES and do in dos:
             fine = isinstance(name, str) and re.fullmatch(r"[a-z0-9.-]{0,80}", name)
             return ({"id": slip, "do": do, "name": name, "version": ""}, late) if fine else ({"id": slip}, "请求格式错误")
+        off = got.get("off")  # 哪些停用着，后台直接说，不用为它另起进程去看
+        off = {"off": off} if isinstance(off, list) and len(off) < 200 and all(isinstance(x, str) and NAME.fullmatch(x) for x in off) else {}
         if do in SHOPS and do in dos or do == "link" and do in dos:
             url, key = got.get("url", ""), got.get("key", "")
             fine = isinstance(url, str) and len(url) <= 2000 and (do == "link" or isinstance(name, str) and CALLED.fullmatch(name))
             if not fine or do in ("source-add", "author-add") and not is_key(key) or not isinstance(key, str):
                 return {"id": slip}, "公钥格式错误" if fine else "请求格式错误"
-            return {"id": slip, "do": do, "name": "" if do == "link" else name, "version": "", "source": "", "force": False, "more": [], "url": url, "key": key}, late
+            return off | {"id": slip, "do": do, "name": "" if do == "link" else name, "version": "", "source": "", "force": False, "more": [], "url": url, "key": key}, late
         digest, also = got.get("digest", ""), got.get("also", [])
         fine = do in dos and isinstance(name, str) and NAME.fullmatch(name) and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{0,64}", digest)
         fine = fine and isinstance(also, list) and len(also) < 100 and all(isinstance(x, str) and NAME.fullmatch(x) for x in also)
@@ -531,7 +595,7 @@ class Installer:
             fine = isinstance(more, list) and len(more) < MANY and not (more and got.get("force")) and all(isinstance(x, dict) and _is_one(x, live) for x in (got, *more))
         if not fine:
             return {"id": slip}, "请求格式错误"
-        ask = {"id": slip, "do": do, "name": name, "version": version if do == "install" else "", "source": source}
+        ask = off | {"id": slip, "do": do, "name": name, "version": version if do == "install" else "", "source": source}
         ask |= {"digest": digest, "also": also, "force": got.get("force") is True}
         ask["more"] = [{k: x[k] for k in ("name", "version", "source")} for x in got.get("more", [])] if do == "install" else []
         return ask, late
@@ -583,9 +647,10 @@ class Installer:
                     self._safely(self.recover)
                     tried = time.monotonic()
                 if now - looked > 6 * 3600:
+                    self._tried = -1, {}  # 隔一阵重新试一次，记着的不会一直旧着
                     self._safely(self.refresh)
                     looked = now
-                self.done.wait(0.3)
+                self.done.wait(0.1)
         finally:
             self._lock.close()
 
