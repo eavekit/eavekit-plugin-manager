@@ -62,7 +62,7 @@ def test_icons_are_listed_clean_and_not_in_the_bundle(shop):
 def test_reasons_it_does_not_fit(shop):
     shop.put("0.1.0", protocol="0.9", requires=("not-installed-anywhere>=1", "fastapi>=99", "eavekit>=9"))
     hard, soft = fits(read_index(shop.source)["plugins"][0], PROTOCOL)
-    assert len(hard) == 2 and "没有装" in hard[0] and "先升级站点" in hard[1] and len(soft) == 1 and "协议 0.9" in soft[0]
+    assert len(hard) == 2 and "未安装" in hard[0] and "先升级站点" in hard[1] and len(soft) == 1 and "协议 0.9" in soft[0]
     assert framework_want(read_index(shop.source)["plugins"][0]) == "eavekit/eavekit >=9"
 
 
@@ -70,18 +70,18 @@ def test_index_must_be_signed_fresh_and_not_older(shop):
     shop.put("0.1.0")
     source = shop.source
     other = base64.b64encode(Ed25519PrivateKey.generate().public_key().public_bytes_raw()).decode()
-    with pytest.raises(Refused, match="签名不对"):
+    with pytest.raises(Refused, match="签名无效"):
         read_index(Source("main", source.url, other))
-    with pytest.raises(Refused, match="还旧"):
+    with pytest.raises(Refused, match="更旧"):
         read_index(source, last_serial=2)
     body = (shop.folder / "index.json").read_bytes()
     (shop.folder / "index.json").write_bytes(body.replace("便签".encode(), "便笺".encode()))
-    with pytest.raises(Refused, match="签名不对"):
+    with pytest.raises(Refused, match="签名无效"):
         read_index(source)
     shop.publish(days=-1)
     with pytest.raises(Refused, match="过期"):
         read_index(source)
-    with pytest.raises(Refused, match="连不上"):
+    with pytest.raises(Refused, match="无法连接"):
         read_index(Source("main", "file:///nowhere", source.key))
 
 
@@ -89,7 +89,7 @@ def test_changed_bundle_is_refused(shop):
     name = shop.put("0.1.0")
     listed, file = read_index(shop.source), shop.folder / name
     file.write_bytes(remake(file.read_bytes(), told={"title": "坏的"}))
-    with pytest.raises(Refused, match="对不上"):
+    with pytest.raises(Refused, match="不一致"):
         fetch_bundle(shop.source, listed, "notes", "0.1.0")
     with pytest.raises(Refused, match="没有 notes 9.9.9"):
         fetch_bundle(shop.source, listed, "notes", "9.9.9")

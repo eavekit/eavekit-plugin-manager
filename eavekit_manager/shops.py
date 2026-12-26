@@ -32,7 +32,7 @@ PACK = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/releases/download/([
 REPO = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+?)/?(?:releases/?|releases/latest/?|releases/tag/([^/?#\s]+)/?)?")
 SMALL = 1024 * 1024
 MANY = 10  # 后台最多加几个来源
-UNSIGNED = "这个包没有签名，不能装。请作者用 eavekit_manager sign 签好，和包放在一起"
+UNSIGNED = "插件包没有签名，不能安装。请作者用 eavekit_manager sign 签名，并与插件包放在一起"
 
 
 class Stranger(Refused):
@@ -105,7 +105,7 @@ class Shops:
         def get(url: str) -> bytes:
             left = until - time.monotonic() if until else None
             if left is not None and left <= 0:
-                raise OSError("来不及了")
+                raise OSError("连接超时")
             return self.get(url, most=most, seconds=left and min(left, 15))
 
         return get
@@ -125,7 +125,7 @@ class Shops:
             except (OSError, Refused) as e:
                 tried.append(way)
                 wrong = wrong or e
-        raise wrong or OSError("没有能走的线路")
+        raise wrong or OSError("没有可用线路")
 
     def listing(self, source: Source, last: int, own: Callable[..., bytes], until: float = 0) -> dict[str, Any]:
         """来源的清单，last 是上次看到第几份。镜像可能拿旧的来，签名照样是真的，所以先直连；连不上才问镜像，要里面最新的那份。"""
@@ -181,11 +181,11 @@ class Shops:
             url = url.rstrip("/")
             used = {*every, *(s.called for s in every.values())}  # 也不能和别家给人看的名字一样，免得冒充
             if name in used or name == LINK or not CALLED.fullmatch(name):
-                raise Refused("这个名字用过了" if name in used else "名字只能有字、数字、点和横线")
+                raise Refused("名称已被使用" if name in used else "名称只能包含文字、数字、点和横线")
             if "?" in url or "#" in url:
-                raise Refused("来源的地址是一个文件夹，后面不能带问号")
+                raise Refused("来源地址应为文件夹，不能包含问号")
             if len(told["added"]) >= MANY:
-                raise Refused(f"最多加 {MANY} 个来源")
+                raise Refused(f"最多添加 {MANY} 个来源")
             told["added"].append({"name": name, "url": url, "key": key})
             if key not in self.trusted():
                 told["authors"][key] = name
@@ -194,15 +194,15 @@ class Shops:
                 told["authors"][key] = name
         elif do == "author-drop":
             if key not in (theirs := {x["mark"]: x["used"] for x in self.authors()}):
-                raise Refused("没有登记过这个作者")
+                raise Refused("未信任此作者")
             if theirs[key]:
-                raise Refused("还有来源是这个人签的名，先去掉那个来源")
+                raise Refused("仍有来源使用此作者的签名，请先移除该来源")
             told["authors"] = {k: who for k, who in told["authors"].items() if mark(k) != key}
         elif name not in every:
-            raise Refused(f"没有来源 {name}")
+            raise Refused(f"来源 {name} 不存在")
         elif do == "source-drop":
             if name in self.written:
-                raise Refused(f"{every[name].called} 写在服务器的配置文件里，只能停用，要去掉就改那里")
+                raise Refused(f"{every[name].called} 由服务器配置文件设置，只能停用；如需移除，请修改配置文件")
             told["added"] = [x for x in told["added"] if x["name"] != name]
             told["off"] = [n for n in told["off"] if n != name]
         else:
@@ -220,7 +220,7 @@ class Shops:
 
         def get(url: str, headers: Mapping[str, str] | None = None, most: int = MOST) -> bytes:
             if (left := until - time.monotonic()) <= 0:
-                raise OSError("太慢了")
+                raise OSError("下载超时")
             return self.get(url, headers, most, left)
 
         def ask(home: str, tag: str | None) -> dict[str, dict[str, Any]]:
@@ -240,12 +240,12 @@ class Shops:
             if host == "github.com" and "/releases/download/" not in path:
                 got = REPO.fullmatch(url)
                 if not got:
-                    raise Refused("GitHub 的地址要是仓库、发布页，或者包本身的")
+                    raise Refused("请输入 GitHub 仓库、发布页或插件包的链接")
                 home = f"{got[1]}/{got[2]}"
                 files = ask(home, got[3])
                 packs = [n for n in files if n.endswith(".eave")]
                 if len(packs) != 1:
-                    raise Refused("这一页没有 .eave 插件包" if not packs else "这一页有几个包，贴要装的那个包的地址")
+                    raise Refused("此页面没有 .eave 插件包" if not packs else "此页面包含多个插件包，请输入要安装的插件包链接")
                 if f"{packs[0]}.sig" not in files:
                     raise Refused(UNSIGNED)
                 asset = int(files[packs[0]]["id"])
@@ -253,7 +253,7 @@ class Shops:
                     return b"", b"", home, had
                 return *both(home, files, packs[0]), home, asset
             if not path.endswith(".eave"):
-                raise Refused("要贴 .eave 文件的地址，或者 GitHub 发布页的地址")
+                raise Refused("请输入 .eave 文件或 GitHub 发布页的链接")
             if got := PACK.fullmatch(url):
                 home, name = f"{got[1]}/{got[2]}", unquote(got[4])
                 try:
@@ -266,9 +266,9 @@ class Shops:
                     return *both(home, files, name), "", 0
             data = get(url)
         except (KeyError, ValueError, TypeError) as e:
-            raise Refused("GitHub 回的看不懂") from e
+            raise Refused("无法识别 GitHub 的响应") from e
         except OSError as e:
-            raise Refused(f"没有取到：{e}") from e
+            raise Refused(f"下载失败：{e}") from e
         try:
             return data, get(f"{url}.sig", None, SMALL), "", 0
         except OSError:
@@ -284,12 +284,12 @@ class Shops:
             return only
         told, key = about(data), signed(data, sign)
         if key not in self.trusted():
-            raise Stranger(f"{told['title']} {told['version']} 的签名没有错，但还不认识这个作者（指纹 {mark(key)}）", key)
+            raise Stranger(f"{told['title']} {told['version']} 的签名有效，但作者尚未受信任（指纹 {mark(key)}）", key)
         if only and (told["name"], key) != (only["name"], only["by"]):
-            raise Refused(f"{only['title']} 的新版换了名字或作者，没有收")
+            raise Refused(f"{only['title']} 的新版本更换了名称或作者，已忽略")
         mine = (have or {}).get(told["name"], {})
         if mine.get("source") == LINK and mine.get("by") != key:  # 不能盖掉装着的那一行，不然以后看的就是别人的新版
-            raise Refused(f"装着的 {told['title']} 是 {self.who(mine.get('by', ''))['name'] or '别人'} 签的，这个是 {self.who(key)['name']} 签的，要换先卸掉")
+            raise Refused(f"已安装的 {told['title']} 由 {self.who(mine.get('by', ''))['name'] or '其他作者'} 签名，此插件包由 {self.who(key)['name']} 签名，如需更换请先卸载")
         digest = hashlib.sha256(data).hexdigest()
         row: dict[str, Any] = {k: told[k] for k in sorted(LISTED)}
         row |= {"tags": tags(data), "icon": picture(data), "shots": list(shown := shots.inside(data))}
@@ -318,10 +318,10 @@ class Shops:
             try:
                 self.paste(f"https://github.com/{row['home']}/releases/latest", row)
             except Refused as e:
-                bad.append(f"没看成 {row['title']} 的新版：{e}")
+                bad.append(f"检查 {row['title']} 更新失败：{e}")
             except Exception:  # 一个作者发的东西再怪，也不能耽误看别的
                 log.exception("看 %s 的新版时出错", n)
-                bad.append(f"没看成 {row['title']} 的新版，原因在日志里")
+                bad.append(f"检查 {row['title']} 更新失败，原因见日志")
         now, keep = time.time(), []
         for r in self._rows():
             have = mine.get(r["name"])

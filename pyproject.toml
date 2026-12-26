@@ -1,7 +1,7 @@
 [project]
 name = "eavekit-manager"
-version = "0.8.0+eave"  # 发版改这里、插件类里的 version、web/package.json 和升级记录，测试会核对四处一样
-description = "在后台开关、安装、更新和卸掉插件，装坏了自动退回"
+version = "0.8.1+eave"  # 发版改这里、插件类里的 version、web/package.json 和升级记录，测试会核对四处一样
+description = "安装、更新、停用和卸载插件，失败时自动回退"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"

@@ -144,7 +144,7 @@ def test_bad_versions_go_back(world, shop):
     assert got["state"] == "failed" and got["back"] and not got["restored"] and world.notes() == ("0.1.0", ["要留着"])
     shop.put("0.2.1", steps='Migration("bad", lambda c: c.execute(text("SELECT * FROM nowhere"))),')
     got = world.install("0.2.1")
-    assert got["state"] == "failed" and "数据库升级没成" in got["why"] and world.notes() == ("0.1.0", ["要留着"])
+    assert got["state"] == "failed" and "数据库升级" in got["why"] and world.notes() == ("0.1.0", ["要留着"])
     shop.put("0.2.2", steps=DROP, start='raise RuntimeError("改完表起不来")')
     got = world.install("0.2.2")
     assert got["state"] == "failed" and got["restored"] and world.notes() == ("0.1.0", ["要留着"])
@@ -158,7 +158,7 @@ def test_one_way_versions_cannot_go_back(world, shop):
     shop.put("0.2.0", steps='Migration("mark", lambda c: None, when="start"),')
     assert world.install("0.2.0")["state"] == "done"
     got = world.install("0.1.0")
-    assert got["state"] == "refused" and "不能直接退回" in got["why"]
+    assert got["state"] == "refused" and "不能直接回退" in got["why"]
     rows = {p["version"]: p["problems"] for p in world.web.get("/api/manager/available").json()["plugins"]}
     assert rows["0.2.0"] == [] and rows["0.1.0"]
 
@@ -204,7 +204,7 @@ def test_half_done_change_is_cleaned_up_at_boot(world, shop, tmp_path):
     (tmp_path / "eave/changing.json").write_text(json.dumps(half))
     world.begin()
     assert world.notes() == ("0.1.0", ["要留着"])  # 收拾完才开门，一开门数据就是对的
-    world.until(lambda: world.web.get("/api/manager").json()["last"].get("why") == "做到一半断了")
+    world.until(lambda: world.web.get("/api/manager").json()["last"].get("why") == "操作中断")
 
 
 def test_crashed_service_comes_back(world):
@@ -245,7 +245,7 @@ def test_a_service_that_cannot_start_leaves_a_word(world):
     write(world.runner.root / "want.json", {"id": "bad", "run": 99999, "mark": "", "must": "no-such-plugin"})
     (world.runner.root / "generations/99999.json").write_text("{坏的")
     got = world.until(lambda: (r := world.web.get("/", timeout=30)).status_code == 503 and r)
-    assert "暂时关着" in got.text
+    assert "暂时不可用" in got.text
 
 
 def test_the_framework_is_updated_too(world, shop):
@@ -266,7 +266,7 @@ def test_the_framework_is_updated_too(world, shop):
     got = world.did(world.web.post("/api/manager/install", json={"plan": slip}))
     now = world.plugins()
     assert got["state"] == "done" and now["eavekit"]["version"] == "0.1.99" and now["eavekit"]["here"]
-    assert "要框架 >=0.1.12,<0.1.90，这里是 0.1.99" in now["notes"]["why"] and now["mail"]["why"] == ""
+    assert "需要框架 >=0.1.12,<0.1.90，当前为 0.1.99" in now["notes"]["why"] and now["mail"]["why"] == ""
     assert world.web.get("/api/notes").status_code in (404, 503) and world.web.post("/api/manager/eavekit/remove", json={}).status_code == 422
 
     shop.put("0.1.2", requires=("eavekit>=0.1.95",))  # 出了支持的新版，更新它就回来了，数据还在

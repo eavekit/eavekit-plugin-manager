@@ -54,7 +54,7 @@ async def closed(scope: Any, receive: Any, send: Any) -> None:
     if scope["type"] == "http":
         head = [(b"content-type", b"text/plain; charset=utf-8"), (b"cache-control", b"no-store"), (b"retry-after", b"60")]
         await send({"type": "http.response.start", "status": 503, "headers": head})
-        await send({"type": "http.response.body", "body": "后台暂时关着。原因和修法在服务器的日志里。".encode()})
+        await send({"type": "http.response.body", "body": "后台暂时不可用。原因和处理方法请查看服务器日志。".encode()})
 
 
 def describe(kit: Any) -> dict[str, Any]:
@@ -91,7 +91,7 @@ def no_room(kit: Any, now: dict[str, Any], new: dict[str, Any]) -> dict[str, str
                 f.write(b"ok")
                 f.flush()
         except Exception as e:  # 站点自己写的函数，抛什么都可能，原话给站长看
-            out[p.name] = f"没有地方放文件：{e}"
+            out[p.name] = f"文件目录不可用：{e}"
             continue
         if fresh:
             try:

@@ -94,7 +94,7 @@ def gone(least):
 
 
 def inside(least):
-    raise Inside("a.example 在内网里，不能连")
+    raise Inside("a.example 位于内网，禁止连接")
 
 
 @pytest.mark.parametrize("bad", [b"y" * 1000, b"<html>", b"", gone, inside])
@@ -118,7 +118,7 @@ def test_measured_fine_but_never_delivers(roads, web):
 
 
 def test_nobody_has_it(roads, web):
-    with pytest.raises(OSError, match="不一样"):
+    with pytest.raises(OSError, match="不一致"):
         take(roads, web, github=b"z" * 1000, a=b"y" * 1000, b=gone)
     assert hosts(web) == ["a.example", "b.example", "github.com"]
 
@@ -153,7 +153,7 @@ def test_a_chosen_line_is_the_only_one(roads, web):
     less = json.loads(json.dumps(LIST))
     less["version"], less["sources"][0]["mirrors"] = 6, less["sources"][0]["mirrors"][:1]
     web[HOME], roads._next = json.dumps(less).encode(), 0
-    with pytest.raises(Refused, match="改回自动"):
+    with pytest.raises(Refused, match="改为“自动”"):
         take(roads, web)
 
 
@@ -175,7 +175,7 @@ def test_the_list(roads, web, tmp_path):
 
 
 def test_nothing_to_measure_with(roads):
-    with pytest.raises(Refused, match="没法测"):
+    with pytest.raises(Refused, match="无法测试"):
         roads.test()
 
 
@@ -227,7 +227,7 @@ def test_a_mirror_cannot_bring_its_own_author(it, web, far):
     for x in ("a", "b"):
         web |= {f"https://{x}.example/{FILE}": fake, f"https://{x}.example/{FILE}.sig": sign(fake, own)}
     got = paste(it, PAGE)
-    assert got["state"] == "refused" and "author" not in got and "没有取到" in got["why"]
+    assert got["state"] == "refused" and "author" not in got and "下载失败" in got["why"]
 
 
 def test_without_a_digest_it_goes_straight(it, web, far):
@@ -291,7 +291,7 @@ def test_a_wrong_list_is_not_covered_up(it, web, far):
     spread(web, far, "a", "b")
     web |= {f"{BASE}/index.json": b"{}", f"{BASE}/index.sig": b"x"}
     do(it, "source-add", "远处", url=BASE, key=public(far.key))
-    assert "签名不对" in seen(it)[1]["远处"]["why"]
+    assert "签名无效" in seen(it)[1]["远处"]["why"]
 
 
 def test_a_wrong_picture_is_taken_from_the_next_line(it, web, far):

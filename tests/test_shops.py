@@ -1,4 +1,4 @@
-"""在后台加的来源、贴的链接：不认识的人签的不装，内网的地址不连。网上的东西换成一张表，网址对着内容。"""
+"""在后台加的来源、贴的链接：尚未受信任的人签的不装，内网的地址不连。网上的东西换成一张表，网址对着内容。"""
 
 import base64
 import datetime
@@ -119,7 +119,7 @@ def test_turn_off_and_drop(it, far):
     assert ("远处", "notes") not in plugins and sources["远处"]["state"] == "off" and "notes" in it.store.generation()
     do(it, "source-on", "远处")
     assert ("远处", "notes") in seen(it)[0]
-    assert "先去掉" in do(it, "author-drop", mark(public(far.key)), key=mark(public(far.key)))["why"]
+    assert "先移除" in do(it, "author-drop", mark(public(far.key)), key=mark(public(far.key)))["why"]
     do(it, "source-drop", "远处")
     assert "远处" not in read(it.root / "serials.json")
     assert "远处" not in seen(it)[1] and do(it, "author-drop", mark(public(far.key)), key=mark(public(far.key)))["state"] == "done"
@@ -175,7 +175,7 @@ def test_the_framework_only_comes_from_written_sources(it, far, web):
 
 
 def test_names_for_people(tmp_path, shop, it, far):
-    assert seen(it)[1]["main"]["title"] == "官方来源" and "官方来源 写在" in do(it, "source-drop", "main")["why"]
+    assert seen(it)[1]["main"]["title"] == "官方来源" and "官方来源 由服务器" in do(it, "source-drop", "main")["why"]
     named = Shops(tmp_path / "b", [Source("main", shop.source.url, shop.source.key, "自家的")])
     assert named.called("main") == "自家的" and named.called("没了的") == "没了的"
     do(it, "source-add", "远处", url=FAR, key=public(far.key))
@@ -222,7 +222,7 @@ def test_a_new_version_by_another_hand_is_not_taken(it, far, web):
     it.shops._asked.clear()
     it.refresh()
     got = read(it.root / "available.json")
-    assert any("换了名字或作者" in b for b in got["bad"]) and {p["version"] for p in got["plugins"] if p["source"] == LINK} == {"0.1.0"}
+    assert any("更换了名称或作者" in b for b in got["bad"]) and {p["version"] for p in got["plugins"] if p["source"] == LINK} == {"0.1.0"}
 
 
 def test_a_broken_new_version_does_not_stop_the_rest(it, far, web, monkeypatch):
@@ -238,7 +238,7 @@ def test_a_broken_new_version_does_not_stop_the_rest(it, far, web, monkeypatch):
         it.shops._asked.clear()
         it.refresh()
         got = read(it.root / "available.json")
-        assert any("没看成" in b for b in got["bad"]) and ("main", "mail") in seen(it)[0]
+        assert any("更新失败" in b for b in got["bad"]) and ("main", "mail") in seen(it)[0]
     monkeypatch.setattr(it.shops, "paste", lambda *a: 1 / 0)
     it.shops._asked.clear()
     it.refresh()
@@ -262,12 +262,12 @@ def test_another_author_cannot_take_over_by_link(it, far, web):
         data = next(far.folder.glob(f"notes-{version}*.eave")).read_bytes()
         web |= {f"{FAR}/x.eave": data, f"{FAR}/x.eave.sig": sign(data, other)}
         got = paste(it, f"{FAR}/x.eave")
-        assert got["state"] == "refused" and "某人 签的，这个是 另一个 签的" in got["why"]
+        assert got["state"] == "refused" and "由 某人 签名，此插件包由 另一个 签名" in got["why"]
     assert [r["by"] for r in it.shops._rows()] == [public(far.key)]
 
 
 def test_a_source_with_the_same_name_by_someone_else(it, far, web, tmp_path):
-    """去掉来源，再用同一个名字加别人的，老插件不会当成有新版。"""
+    """移除来源，再用同一个名字加别人的，老插件不会当成有新版。"""
     do(it, "source-add", "远处", url=FAR, key=public(far.key))
     it.slip(source="远处")
     do(it, "source-drop", "远处")
@@ -275,7 +275,7 @@ def test_a_source_with_the_same_name_by_someone_else(it, far, web, tmp_path):
     other.put("0.2.0")
     web |= {f"{FAR}/{f.name}": f.read_bytes() for f in other.folder.iterdir() if f.is_file()}
     do(it, "source-add", "远处", url=FAR, key=public(other.key))
-    assert ("远处", "notes") not in seen(it)[0] and "不是这个人签的" in it.look(source="远处", version="0.2.0")["why"]
+    assert ("远处", "notes") not in seen(it)[0] and "其他作者的签名" in it.look(source="远处", version="0.2.0")["why"]
     it.slip(do="remove")
     assert it.slip(source="远处", version="0.2.0")["state"] == "done"
 
@@ -285,10 +285,10 @@ def test_a_plain_link(it, far, web):
     do(it, "author-add", "某人", key=public(far.key))
     assert "没有签名" in paste(it, f"{FAR}/{file.name}")["why"]
     web[f"{FAR}/{file.name}.sig"] = sign(file.read_bytes(), Ed25519PrivateKey.generate())
-    assert "不认识" in paste(it, f"{FAR}/{file.name}")["why"]
+    assert "尚未受信任" in paste(it, f"{FAR}/{file.name}")["why"]
     web[f"{FAR}/{file.name}.sig"] = sign(file.read_bytes(), far.key)
     assert paste(it, f"{FAR}/{file.name}")["state"] == "ready"
-    assert "没有取到" in paste(it, f"{FAR}/no.eave")["why"] and ".eave" in paste(it, f"{FAR}/index.html")["why"]
+    assert "下载失败" in paste(it, f"{FAR}/no.eave")["why"] and ".eave" in paste(it, f"{FAR}/index.html")["why"]
 
 
 def test_dropping_the_author_drops_the_link(it, far, web):
@@ -300,12 +300,12 @@ def test_dropping_the_author_drops_the_link(it, far, web):
 
 
 def test_a_release_with_two_packages_or_none(it, web):
-    for names, why in ((["a.eave", "b.eave"], "几个包"), (["a.zip"], "没有 .eave"), (["a.eave"], "没有签名")):
+    for names, why in ((["a.eave", "b.eave"], "多个插件包"), (["a.zip"], "没有 .eave"), (["a.eave"], "没有签名")):
         web[f"{HUB}/latest"] = json.dumps({"assets": [{"name": n, "id": i} for i, n in enumerate(names, 1)]}).encode()
         assert why in paste(it, "https://github.com/someone/notes")["why"]
     web[f"{HUB}/latest"] = b"[]"
-    assert "看不懂" in paste(it, "https://github.com/someone/notes")["why"]
-    assert "GitHub 的地址" in paste(it, "https://github.com/someone/notes/issues/1")["why"]
+    assert "无法识别" in paste(it, "https://github.com/someone/notes")["why"]
+    assert "请输入 GitHub" in paste(it, "https://github.com/someone/notes/issues/1")["why"]
 
 
 def test_signatures(far):
@@ -390,13 +390,13 @@ def test_jumps_are_checked_each_time(line):
         with pytest.raises(Refused, match="https"):
             net.fetch_public("https://a.example/")
     pages["a.example/"] = Reply(302, to="/")
-    with pytest.raises(Refused, match="跳转"):
+    with pytest.raises(Refused, match="重定向"):
         net.fetch_public("https://a.example/")
 
 
 def test_too_big(line):
     line[0]["a.example/"] = Reply(200, b"x" * 100)
-    with pytest.raises(Refused, match="太大"):
+    with pytest.raises(Refused, match="过大"):
         net.fetch_public("https://a.example/", most=50)
 
 

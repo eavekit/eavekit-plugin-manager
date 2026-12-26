@@ -76,7 +76,7 @@ class Roads:
         try:
             return lines.choose(ways, HUB, mirror) if len(ways) > 1 else ways
         except LookupError as e:
-            raise Refused(f"选的线路 {mirror} 现在没有了，在“来源”里改回自动再试") from e
+            raise Refused(f"所选线路 {mirror} 已不存在，请在“来源”中改为“自动”后重试") from e
 
     def order(self, url: str, size: int | None = None) -> list[dict[str, str]]:
         """能走的线路，该先走的在前。"""
@@ -108,7 +108,7 @@ class Roads:
         """until 是到什么时候为止。照先后一条条试，大小和指纹都对的才要。慢的先换掉，别的都不行再回到其中最快的那条。"""
         self.look()
         if size > MOST:
-            raise Refused("文件太大了")
+            raise Refused("文件过大")
         ways, slow, wrong = self.order(url, size), [], None
         probe = self._lines()["probe"]
         least = (probe["min_bytes_per_second"], probe["slow_seconds"])
@@ -118,7 +118,7 @@ class Roads:
             try:
                 data = self.get(way["url"], None, size, left, bar)
                 if len(data) != size or hashlib.sha256(data).hexdigest() != sha256:
-                    raise OSError(f"{way['name']} 给的和 GitHub 说的不一样")
+                    raise OSError(f"{way['name']} 提供的文件与 GitHub 不一致")
                 self._save(last={"url": url, "size": size})
                 return data
             except Slow as e:
@@ -130,7 +130,7 @@ class Roads:
                 wrong = wrong or e
             if not todo and slow:
                 todo, slow = [(max(slow, key=lambda x: x[0])[1], None)], []
-        raise OSError(str(wrong) if wrong else "太慢了") from wrong
+        raise OSError(str(wrong) if wrong else "下载超时") from wrong
 
     def each(self, url: str) -> Iterator[tuple[str, Callable[[str], str]]]:
         """一个来源放在 GitHub 上时，从哪几条线路取：每条给代号和一个函数，函数把原来的地址换成那条线路的。来源自己签过名，对不对由用的人核对。"""
@@ -149,14 +149,14 @@ class Roads:
     def choose(self, mirror: str) -> None:
         self.look()
         if mirror != "auto" and mirror not in {x["id"] for x in self._told()["lines"]}:
-            raise Refused("线路清单里没有这一条")
+            raise Refused("线路不存在")
         self._save(mirror=mirror)
 
     def test(self) -> None:
         """拿上回从 GitHub 下的那个包，把每条线路测一遍。"""
         self.look()
         if not (last := self._told()["last"]):
-            raise Refused("还没有从 GitHub 下过东西，没法测")
+            raise Refused("尚未从 GitHub 下载过插件，无法测试")
         self._measure(self._ways(last["url"]), last["size"], self._lines()["probe"])
         self._rest.clear()
 

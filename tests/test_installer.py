@@ -140,7 +140,7 @@ def test_opened_once_is_never_covered_by_the_old_backup(it):
     it.store.open("m")
     fresh = it.boot()
     assert fresh.half_file.exists() and not any(d.startswith("restore") for d in fresh.did) and 1 not in fresh.asked
-    assert "开过门" in fresh.store.told()["why"] and not fresh.store.told()["back"]
+    assert "曾启动过" in fresh.store.told()["why"] and not fresh.store.told()["back"]
     fresh.says = {}
     fresh.recover()  # 修好了，往前走完
     assert fresh.store.current == 2 and fresh.store.told()["state"] == "done"
@@ -184,7 +184,7 @@ def test_died_while_downloading_is_told(it):
     write(it.store.job, {**slip, "at": int(time.time()), "source": "main"})
     fresh = it.boot()
     got = fresh.store.told()
-    assert got["state"] == "failed" and "什么都没有动" in got["why"] and not fresh.store.job.exists()
+    assert got["state"] == "failed" and "未做任何更改" in got["why"] and not fresh.store.job.exists()
 
 
 def test_site_upgrade_is_backed_up_too(it, monkeypatch):
@@ -223,7 +223,7 @@ def test_odd_slips_never_stop_it(it):
     for bad in ({"name": "\ud800"}, {"version": "\ud800"}, {"version": 1}, {"source": ["main"]}, {"do": "shell"}, {"source": "other"},
                 {"more": "x"}, {"more": ["x"]}, {"more": [{"name": "mail", "version": "0.1.0", "source": "other"}]}, {"more": [one] * 20}, {"more": [one], "force": True}):
         got = write_raw(it, {"id": secrets.token_hex(8), "at": int(time.time()), "do": "install", "name": "notes", "version": "0.1.0", "source": "main", **bad})
-        assert got["why"] == "条子写得不对"
+        assert got["why"] == "请求格式错误"
     it.store.job.mkdir()
     it.step()
     assert not it.store.job.exists() and it.did == []
@@ -236,7 +236,7 @@ def write_raw(it, what):
 
 
 def test_old_confirmations_expire(it):
-    assert "太久" in it.slip(at=int(time.time()) - 3600)["why"] and "太久" in it.slip(at=int(time.time()) + 3600)["why"] and it.did == []
+    assert "已过期" in it.slip(at=int(time.time()) - 3600)["why"] and "已过期" in it.slip(at=int(time.time()) + 3600)["why"] and it.did == []
     slip = {"id": secrets.token_hex(8), "do": "install", "name": "notes", "version": "0.1.0", "source": "main"}
     assert write_raw(it, slip)["state"] == "refused"
     store = Store(it.root)
@@ -258,9 +258,9 @@ def test_broken_downloads_are_reasons_not_crashes(it, monkeypatch):
     monkeypatch.setattr(bundle.urllib.request, "urlopen", lambda *a, **k: Half())
     with pytest.raises(OSError):
         fetch("https://example.com")
-    assert "连不上来源" in it.look()["why"]
+    assert "无法连接来源" in it.look()["why"]
     it.refresh()
-    assert read(it.root / "available.json")["bad"] == ["连不上来源 官方来源"]
+    assert read(it.root / "available.json")["bad"] == ["无法连接来源 官方来源"]
 
 
 def test_anything_unexpected_is_told(it, monkeypatch):
@@ -278,7 +278,7 @@ def test_bad_requirements_are_caught_when_publishing(shop, tmp_path):
     with zipfile.ZipFile(shop.folder / "notes-0.2.0.eave", "w") as z:
         for n, b in parts.items():
             z.writestr(n, b)
-    with pytest.raises(Refused, match="依赖写得不对"):
+    with pytest.raises(Refused, match="依赖格式错误"):
         publish(shop.folder, shop.key)
 
 
@@ -290,7 +290,7 @@ def test_same_version_from_another_source_is_other_code(it, tmp_path):
     other.put("0.1.0", notes="另一家的")
     source = other.source
     it.sources["b"] = Source("b", source.url, source.key)
-    assert "要换来源先卸掉" in it.slip(source="b")["why"]
+    assert "如需更换来源请先卸载" in it.slip(source="b")["why"]
     it.slip(do="remove")
     assert it.slip(source="b")["state"] == "done"
     second = it.store.home("notes", it.store.generation()["notes"])
@@ -321,12 +321,12 @@ def pair(it, shop):
 
 def test_a_group_goes_in_together(pair):
     plan = pair.look(version="0.2.0")
-    assert [(x["name"], x["version"], x["from"], x["why"]) for x in plan["items"]] == [("mail", "0.1.0", "", "便签 要用它"), ("notes", "0.2.0", "", "你要装的")]
+    assert [(x["name"], x["version"], x["from"], x["why"]) for x in plan["items"]] == [("mail", "0.1.0", "", "便签 的依赖"), ("notes", "0.2.0", "", "所选插件")]
     assert plan["suggests"] == ["eavekit/eavekit-plugin-clock"] and plan["versions"] == []
     assert pair.slip(version="0.2.0")["state"] == "done" and pair.did.count("backup") == 1 and pair.asked == [None, 1] and pair.must == ["mail", "notes"]
     now = pair.store.generation()
     assert now["mail"]["auto"] and not now["notes"]["auto"]
-    assert "一起清的那几个" in pair.slip(do="remove", name="mail", also=["notes"])["why"]
+    assert "一并卸载" in pair.slip(do="remove", name="mail", also=["notes"])["why"]
     assert pair.slip(do="remove", also=["mail"])["state"] == "done" and pair.store.generation() == {}
 
 
@@ -334,7 +334,7 @@ def test_several_chosen_go_in_once(pair, shop):
     shop.put("0.1.0", name="clock")
     more = [{"name": n, "version": "0.1.0", "source": "main"} for n in ("clock", "mail")]
     plan = pair.look(version="0.2.0", more=more)
-    assert [(x["name"], x["why"]) for x in plan["items"]] == [("mail", "你要装的"), ("notes", "你要装的"), ("clock", "你要装的")] and plan["more"] == more
+    assert [(x["name"], x["why"]) for x in plan["items"]] == [("mail", "所选插件"), ("notes", "所选插件"), ("clock", "所选插件")] and plan["more"] == more
     assert pair.slip(version="0.2.0", more=more)["state"] == "done" and pair.did.count("backup") == 1 and pair.asked == [None, 1]
     assert not any(x["auto"] for x in pair.store.generation().values())  # 都是自己点的，不算顺带
 
@@ -343,7 +343,7 @@ def test_several_chosen_are_all_or_nothing(pair, shop):
     shop.put("0.3.0", name="clock", protocol="0.9")
     mail, clock = ({"name": n, "version": v, "source": "main"} for n, v in (("mail", "0.1.0"), ("clock", "0.3.0")))
     assert "协议 0.9" in pair.look(more=[mail, clock])["why"]
-    assert "只能选一个" in pair.look(more=[{"name": "notes", "version": "0.2.0", "source": "main"}])["why"]
+    assert "只能选择一个" in pair.look(more=[{"name": "notes", "version": "0.2.0", "source": "main"}])["why"]
     assert "没有 nope" in pair.look(more=[{**mail, "name": "nope"}])["why"]
     pair.bad = ["mail"]
     got = pair.slip(more=[mail])
@@ -364,14 +364,14 @@ def test_a_chosen_one_is_not_swept_up(pair):
     pair.slip(version="0.2.0")
     pair.slip(name="mail")  # 自己又点了一次，就不算顺带的了
     assert not pair.store.generation()["mail"]["auto"]
-    assert "有人用" in pair.slip(do="remove", also=["mail"])["why"]
+    assert "正在被使用" in pair.slip(do="remove", also=["mail"])["why"]
 
 
 def test_the_plan_must_still_be_the_same(pair, shop):
     seen = pair.look(version="0.2.0")["digest"]
     shop.put("0.1.1", name="mail")  # 看完单子以后，来源有了更新的邮件
     got = pair.slip(version="0.2.0", digest=seen)
-    assert got["state"] == "refused" and "不一样" in got["why"] and pair.store.current == 0
+    assert got["state"] == "refused" and "不一致" in got["why"] and pair.store.current == 0
 
 
 @pytest.mark.parametrize("where, state", [("check", "refused"), ("upgrade", "failed")])
@@ -394,13 +394,13 @@ def test_force_is_only_for_versions_and_is_written_down(it, shop):
     assert len(plan["versions"]) == 2 and it.slip(version="0.3.0", force=True)["state"] == "done"
     assert it.store.generation()["notes"]["force"] == f"0.3.0@{VERSION}"
     shop.put("0.4.0", requires=("nothing-here",))
-    assert "没有装" in it.look(version="0.4.0", force=True)["why"]
+    assert "未安装" in it.look(version="0.4.0", force=True)["why"]
     assert "force" not in it.store.generation() and it.look(force=True)["versions"] == []  # 本来就对得上的，不算强制
 
 
 def test_what_the_site_has_is_left_alone(it):
     it.fixed = [{"name": "notes", "version": "0.0.1", "title": "便签", "project": "", "essential": False, "depends": [], "suggests": [], "provides": [], "requires": []}]
-    assert "是自带的" in it.look()["why"]
+    assert "是内置插件" in it.look()["why"]
 
 
 def test_becoming_essential_is_pointed_out(it, shop):
@@ -445,7 +445,7 @@ def test_not_too_often(it):
     it.an_hour = 2
     assert it.slip()["state"] == "done" and it.slip(do="remove")["state"] == "done"
     got = it.slip()
-    assert got["state"] == "refused" and "已经动过 2 次" in got["why"] and "分钟以后再来" in got["why"]
+    assert got["state"] == "refused" and "已操作 2 次" in got["why"] and "分钟后重试" in got["why"]
     write(it.root / "times.json", [time.time() - 4000, time.time() - 3700])
     assert it.slip()["state"] == "done"
 
@@ -457,7 +457,7 @@ def test_what_was_refused_does_not_count(it, shop):
     assert got["state"] == "refused" and "便签：notes 坏了" in got["why"]
     (it.root / "times.json").write_text("坏了")
     it.bad = []
-    assert it.slip()["state"] == "done" and "已经动过 1 次" in it.slip(do="remove")["why"]
+    assert it.slip()["state"] == "done" and "已操作 1 次" in it.slip(do="remove")["why"]
 
 
 def test_a_spoiled_framework_gives_way_to_the_built_in_one(it, monkeypatch):

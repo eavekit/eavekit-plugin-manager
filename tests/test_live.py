@@ -199,7 +199,7 @@ def test_only_the_plan_that_was_seen_can_be_installed(kit, host, tmp_path):
 def test_a_failed_group_is_told_with_every_name(kit, tmp_path):
     mine = next(p for p in kit.plugins if p.name == "manager")
     last = {"state": "failed", "name": "notes", "why": "mail 坏了", "back": True, "at": time.time()}
-    for more, says in (({"more": ["mail"]}, "notes、mail 没装成，已经退回：mail 坏了"), ({}, "notes 没装成，已经退回：mail 坏了")):
+    for more, says in (({"more": ["mail"]}, "notes、mail 安装失败，已自动回退：mail 坏了"), ({}, "notes 安装失败，已自动回退：mail 坏了")):
         write(tmp_path / "result.json", {**last, **more})
         assert mine.checks(None) == {"manager last": says}
 
@@ -291,7 +291,7 @@ def test_room_for_files_is_tried_before_installing(tmp_path):
     (host.data_dir("disk") / "留着").write_text("x")
     assert no_room(kit, {}, new) == {} and [f.name for f in room.iterdir()] == ["留着"]
     host.data_dir = lambda name: tmp_path / "没有这里"
-    assert "没有地方放文件" in no_room(kit, {}, new)["disk"]
+    assert "文件目录不可用" in no_room(kit, {}, new)["disk"]
 
     def refuse(name):
         raise RuntimeError("先在 config.toml 里写上 data_folder")
