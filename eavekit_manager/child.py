@@ -1,4 +1,4 @@
-"""另开的进程，坏插件弄不垮守着的那个：check 试装配，upgrade 升级数据库，serve 提供服务，closed 只回一页“暂时关着”。"""
+"""另开的进程，坏插件弄不垮守着的那个：check 试装配，upgrade 升级数据库，purge:名字 删掉卸了的插件的数据，serve 提供服务，closed 只回一页“暂时关着”。"""
 
 import asyncio
 import hmac
@@ -14,9 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from eavekit import PROTOCOL, VERSION, KitError
-from sqlalchemy import event
+from eavekit.tables import done
+from sqlalchemy import delete, event
 
-from .live import load, mode
+from .live import load, mode, switches
 from .site import HEALTH, site
 from .store import Store, read
 
@@ -98,18 +99,22 @@ def describe(kit: Any) -> dict[str, Any]:
     lack = kit.pending()
     todo = {x.removeprefix("没做步骤 ") for x in lack}
     mine = {}
-    for name in ("manager", *(p.name for p in kit.plugins)):  # 装在环境里的，它们要哪几版框架写在安装包里
+    for name in ("manager", *(p.name for p in (*kit.plugins, *getattr(kit, "gone", ())))):  # 装在环境里的，它们要哪几版框架写在安装包里
         try:
             mine[name] = [r for r in metadata.requires(f"eavekit-{name.replace('_', '-')}") or [] if re.match(r"eavekit\b(?!-)", r)]
         except metadata.PackageNotFoundError:
             pass
     every = [*kit.plugins, *(b.plugin for b in kit.broken.values() if b.plugin not in kit.plugins)]
     keep = ("name", "title", "version", "project", "essential", "depends", "suggests", "needs", "uses", "provides")
+    def row(p: Any) -> dict[str, Any]:
+        return {"requires": mine.get(p.name, [])} | {k: list(v) if isinstance(v := getattr(p, k), tuple | list) else v for k in keep}
+
     return {
+        "gone": [row(p) for p in getattr(kit, "gone", ())], "fixed": sorted({*getattr(kit, "fixed", ()), *(p.name for p in every if p.essential)}),
         "off": kit.turned_off(),
         "pending": bool(lack), "framework": VERSION, "protocol": PROTOCOL, "replace": kit.replace, "broken": {n: b.why for n, b in kit.broken.items()},
         "one_way": sorted({p.name for p in kit.plugins for m in p.migrations if m.when == "start" and f"{p.name}:{m.key}" in todo}),
-        "plugins": [{"requires": mine.get(p.name, [])} | {k: list(v) if isinstance(v := getattr(p, k), tuple | list) else v for k in keep} for p in every],
+        "plugins": [row(p) for p in every],
     }
 
 
@@ -157,6 +162,25 @@ def patient(engine: Any, most: str = "2s") -> list[bool]:
     return busy
 
 
+def purge(kit: Any, here: Any, names: Sequence[str]) -> None:
+    """删掉这几个插件的表、升级记录和开关，不能恢复。文件和设置放在哪只有站点知道，写了 forget 的由它删。
+
+    kit 是卸之前那一代，这样才知道它有哪些表。"""
+    every = {p.name: p for p in (*kit.plugins, *(b.plugin for b in kit.broken.values()))}
+    if lost := [n for n in names if n not in every or every[n].metadata is None and n in kit.broken]:
+        raise SystemExit(f"{'、'.join(lost)} 的代码无法加载，不知道有哪些数据表")
+    engine = here.owner_engine()
+    with engine.begin() as db:
+        for name in names:
+            if (tables := every[name].metadata) is not None:
+                tables.drop_all(db)
+            db.execute(delete(done).where(done.c.key.startswith(f"{name}:", autoescape=True)))
+            db.execute(delete(switches).where(switches.c.name == name))
+    if forget := getattr(here, "forget", None):
+        for name in names:
+            forget(kit, name)
+
+
 def main() -> None:
     what = sys.argv[1]
     import uvicorn
@@ -167,12 +191,15 @@ def main() -> None:
     store, here = Store(root), site(module)
     mode.tolerate = True
     mode.force = {n: x["force"] for n, x in store.generation(number).items() if x.get("force")}
+    mode.gone = frozenset(store.gone(number))
     kit = here.make_kit(load(store, number), root)
     if what == "check":
         kit.router()
         told = describe(kit)
         told["broken"] |= no_room(kit, store.generation(), store.generation(number))
         print(json.dumps(told))
+    elif what.startswith("purge:"):
+        purge(kit, here, what.removeprefix("purge:").split(","))
     elif what == "upgrade":
         engine, busy = here.owner_engine(), []
         if read(root / "changing.json", {}).get("step") == "before":  # 服务还开着

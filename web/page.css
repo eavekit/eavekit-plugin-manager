@@ -61,7 +61,7 @@
 .eave-manager .eave-dialog > form { display: block } .eave-manager .eave-sheet { display: flex; flex-direction: column; gap: 14px; width: 100%; min-width: 0; max-height: min(620px, 100dvh - 96px) } .eave-manager .eave-dialog h2 { margin: 0; font-size: 1.3em; line-height: 1.4; overflow-wrap: anywhere }
 .eave-manager .eave-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain } .eave-manager .eave-body:focus:not(:focus-visible) { outline: 0 } .eave-manager .eave-body p { margin: 0 0 10px } .eave-manager .eave-body > small { display: block; margin: 0 0 10px } .eave-manager .eave-body > div { margin: 0 0 10px }
 .eave-manager .eave-spent { color: var(--soft, inherit); font-variant-numeric: tabular-nums }
-.eave-manager .eave-also { display: flex; align-items: center; gap: 10px; min-height: 44px }
+.eave-manager .eave-also { display: flex; align-items: center; justify-content: flex-start; gap: 10px; min-height: 44px } .eave-manager .eave-also input { flex: none; width: 22px; height: 22px; min-height: 0; margin: 0 }
 .eave-manager .eave-foot { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px } .eave-manager .eave-foot button { min-height: 48px } .eave-manager .eave-foot .eave-main { padding: 0 22px }
 .eave-manager .eave-card { display: grid; grid-template-rows: auto auto 1fr auto; gap: 8px; width: 100%; height: 100%; text-align: left; overflow: hidden; white-space: normal }
 .eave-manager .eave-card > span:not(.eave-cover) { margin: 0 12px }

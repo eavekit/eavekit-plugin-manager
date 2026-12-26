@@ -26,7 +26,7 @@ class Fake(Installer):
     def __init__(self, root, sources, **more):
         super().__init__("lab_site", root, sources, **more)
         self.asked, self.says, self.one_way, self.upgrade, self.did = [], {}, [], 0, []
-        self.busy = []
+        self.busy, self.away, self.must_stay, self.stuck = [], [], [], False
         self.fixed, self.replace, self.bad, self.bad_at, self.off = [], {}, [], ("check", "upgrade"), []
         self.site = SimpleNamespace(backup=lambda: self.did.append("backup") or "b1", restore=lambda b: self.did.append(f"restore {b}"))
 
@@ -40,8 +40,10 @@ class Fake(Installer):
         mine = [self.store.about(n, x) for n, x in self.store.generation(number).items()]
         bad = {n: f"{n} 坏了" for n in self.bad if any(p["name"] == n for p in [*mine, *self.fixed])}
         out = {"pending": number != self.store.current, "one_way": self.one_way, "framework": VERSION, "protocol": PROTOCOL, "replace": self.replace}
+        out |= {"gone": self.away, "fixed": self.must_stay}
         out |= {"off": self.off, "plugins": [*self.fixed, *mine], "broken": bad if what in self.bad_at else {}, "busy": what == "upgrade" and bool(self.busy and self.busy.pop())}
-        return SimpleNamespace(returncode=self.upgrade if what == "upgrade" else 0, stdout=json.dumps(out), stderr="坏了")
+        code = self.upgrade if what == "upgrade" else int(self.stuck and what.startswith("purge"))
+        return SimpleNamespace(returncode=code, stdout=json.dumps(out), stderr="坏了")
 
     def look(self, name="notes", version="0.1.0", source="main", force=False, more=()):
         """后台先要一张单子。"""
@@ -587,3 +589,42 @@ def test_icons_are_cleaned_again_when_read(it, shop, monkeypatch, drawn):
     shop.publish()
     it.refresh()
     assert [p["icon"] for p in read(it.root / "available.json")["plugins"]] == [""]
+
+
+# ---------------------------------------------------------------- 内置的插件
+
+
+def own(name, **more):
+    return {"name": name, "version": "0.1.0", "title": name, "project": f"eavekit/eavekit-plugin-{name}", "essential": False, "depends": [], "suggests": [],
+            "needs": [], "provides": [], "requires": [], **more}
+
+
+def test_built_in_ones_stay_gone(it, shop):
+    it.fixed = [own("diary"), own("login")]
+    it.must_stay = ["login"]
+    assert "不能卸载" in it.slip(do="remove", name="login")["why"] and "未安装" in it.slip(do="remove", name="nope")["why"]
+    assert it.slip(do="remove", name="diary")["state"] == "done" and it.store.gone() == ["diary"]
+    it.fixed, it.away = [own("login")], [own("diary")]
+    it._tried = (-1, {})
+    assert it.slip()["state"] == "done" and it.store.gone() == ["diary"]  # 装别的，卸掉的不回来
+    assert it.store.built_in(["notes"]) == ["notes"] and it.store.gone() == ["diary"]
+    assert it.slip(do="bring", name="diary")["state"] == "done" and it.store.gone() == []
+    assert "无需重新安装" in it.slip(do="bring", name="login")["why"]
+
+
+def test_data_goes_only_after_it_stopped(it):
+    """先换上没有它的那一代，再删数据；删到一半断了，开机再删一遍；删不掉如实说。"""
+    it.slip()
+    got = it.slip(do="remove", purge=True)
+    assert got["purged"] and it.did.index("purge:notes 1") > it.did.index("backup") and it.asked[-1] == 2
+    it.slip()
+    write(it.half_file, {"id": "a", "do": "remove", "name": "notes", "version": "", "old": 3, "new": 4, "one_way": [],
+                         "step": "start", "saved": "b1", "mark": "m", "must": [], "purge": ["notes"]})
+    it.store.add({})
+    fresh = it.boot()
+    assert "purge:notes 3" in fresh.did and fresh.store.told()["purged"]
+    fresh.slip()
+    fresh.stuck = True
+    got = fresh.slip(do="remove", purge=True)
+    assert got["state"] == "done" and not got["purged"] and got["left"] == "坏了"
+    assert "purge:notes 5" in fresh.did

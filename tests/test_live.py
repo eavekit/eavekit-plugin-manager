@@ -332,3 +332,15 @@ def test_long_polls_end_when_the_service_stops():
     assert asyncio.run(go("/api/transfer/poll")) == ([503, "body"], ["cut"])
     assert asyncio.run(go("/transfer/poll", speak=True)) == ([200, "end"], [])
     assert asyncio.run(go("/transfer/peers")) == (["end"], [])
+
+
+def test_gone_ones_are_not_loaded(host, monkeypatch):
+    """卸掉的不接上，问起来算没开着；站点写了必需的不听它的。"""
+    monkeypatch.setattr("eavekit_manager.live.mode.gone", frozenset({"reader", "manager", "shelf"}))
+    kit = LiveKit(host, [Manager(fixed={"shelf": "站点要用"}), Shelf(), Reader()])
+    kit.prepare()
+    assert [p.name for p in kit.plugins] == ["manager", "shelf"] and [p.name for p in kit.gone] == ["reader"] and kit.is_on("shelf") and not kit.is_on("reader")
+    app = FastAPI()
+    app.include_router(kit.router())
+    got = TestClient(app, headers={"x-can": "manager:use manager:install"}).get("/manager").json()
+    assert {p["name"]: p["needed"] for p in got["plugins"] if "needed" in p}["shelf"] == "站点要用" and [p["name"] for p in got["gone"]] == ["reader"]

@@ -340,3 +340,39 @@ def test_updates_do_not_quietly_break_others(world, shop):
     shop.put("0.1.0", name="books", depends=("eavekit/eavekit-plugin-mail",))
     assert world.install("0.1.0", "books")["state"] == "done" and world.plugins()["mail"]["on"] and not world.plugins()["notes"]["on"]
     assert world.web.get("/_eavekit/health").status_code == 404
+
+
+def test_built_in_ones_can_go_and_come_back(tmp_path, shop, monkeypatch):
+    """内置的也能卸：不加载、接口没有了，重启和换新镜像都不自己回来，能从市场装回来，数据还在。选了删数据才删。"""
+    monkeypatch.setenv("EXAMPLE_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(HERE), str(HERE.parent / "examples"), str(HERE.parent)]))
+    monkeypatch.setenv("LAB_OWN", "diary,weekly,hints")
+    for name in ("lab_site", "example_site"):
+        sys.modules.pop(name, None)
+    shop.put("0.1.0", depends=("eavekit/eavekit-plugin-diary >=0.1",))
+    it = World(tmp_path, shop.source)
+    try:
+        web, count = it.web, lambda: it.web.get("/api/diary").json()["rows"]
+        web.post("/api/diary")
+        got = it.plugins()
+        assert got["diary"]["needed"] == "" and got["diary"]["users"] == ["weekly"] and got["diary"]["helps"] == ["提示"] and got["manager"]["needed"]
+        r = web.post("/api/manager/diary/remove", json={})
+        assert r.status_code == 409 and "weekly" in r.json()["detail"] and web.post("/api/manager/manager/remove", json={}).status_code == 422
+        assert it.remove("weekly")["state"] == "done" and it.remove("diary")["state"] == "done"
+        now = web.get("/api/manager").json()
+        assert {"diary", "weekly"}.isdisjoint(p["name"] for p in now["plugins"])
+        assert {p["name"] for p in now["gone"]} == {"diary", "weekly"} and web.get("/api/diary").status_code == 404
+        assert "依赖内置插件 日记" in it.install("0.1.0")["why"]
+        it.end()
+        it.begin()  # 换了镜像，两边都重新起
+        assert "diary" not in it.plugins()
+        assert it.did(it.web.post("/api/manager/weekly/bring"))["state"] == "done"  # 它必须要日记，一起回来
+        assert {"diary", "weekly"} <= it.plugins().keys() and count() == 1
+        assert it.install("0.1.0")["state"] == "done" and it.remove("notes")["state"] == "done" and it.remove("weekly")["state"] == "done"
+        got = it.did(it.web.post("/api/manager/diary/remove", json={"purge": True}))
+        assert got["state"] == "done" and got["purged"] and (tmp_path / "data/forgot-diary").exists()
+        assert it.did(it.web.post("/api/manager/diary/bring"))["state"] == "done" and count() == 0
+        assert it.web.post("/api/diary").status_code == 200 and count() == 1
+        assert it.web.post("/api/manager/diary/bring").status_code == 404
+    finally:
+        it.end()

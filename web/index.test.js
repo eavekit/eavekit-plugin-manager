@@ -108,3 +108,11 @@ test('做到哪一步，边等边说', async () => {
   await createManager({ api }, { wait: async () => {} }).install({ id: 'p', items: [] }, x => seen.push(x.step))
   assert.deepEqual(seen, ['backup', 'restart'])
 })
+test('卸载可以连数据一起删，内置的能装回来', async () => {
+  const asked = [], api = { post: async (path, body) => { asked.push([path, body]); return { id: 'x' } }, get: async () => ({ last: { id: 'x', state: 'done' } }) }
+  const manager = createManager({ api }, { wait: async () => {} })
+  await manager.remove('visits', '访问统计')
+  await manager.remove('visits', '访问统计', ['a'], undefined, true)
+  await manager.bring('visits', '访问统计')
+  assert.deepEqual(asked, [['/manager/visits/remove', { also: [], purge: false }], ['/manager/visits/remove', { also: ['a'], purge: true }], ['/manager/visits/bring', undefined]])
+})

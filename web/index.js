@@ -60,7 +60,10 @@ export const createManager = (host, { wait = sleep } = {}) => {
     testLines: () => change('', '/manager/line/test'),
     // 照看过的那张单子装，单子变了会拒绝
     install: async (plan, seen) => settled((await sure(`安装 ${plan.items.map(x => `${x.title} ${x.version}`).join('、')}`, () => api.post('/manager/install', { plan: plan.id }))).id, seen),
-    remove: async (name, title = name, also = [], seen) => settled((await sure(`卸载 ${[title, ...also].join('、')}`, () => api.post(`/manager/${name}/remove`, { also }))).id, seen)
+    // purge 是连数据一起删，不能恢复
+    remove: async (name, title = name, also = [], seen, purge = false) => settled((await sure(`卸载 ${[title, ...also].join('、')}${purge ? ' 并删除数据' : ''}`, () => api.post(`/manager/${name}/remove`, { also, purge }))).id, seen),
+    // 把卸掉的内置插件装回来
+    bring: async (name, title = name, seen) => settled((await sure(`安装 ${title}`, () => api.post(`/manager/${name}/bring`))).id, seen)
   }
 }
 

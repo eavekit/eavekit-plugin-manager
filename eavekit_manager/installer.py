@@ -46,7 +46,7 @@ STUCK = "服务无法停止，数据库未更改。请在服务器上处理"
 
 class Installer:
     def __init__(self, module: str, root: Path, sources: Sequence[Source], wait: float = 120, get: Callable[..., bytes] = fetch,
-                 prefer: Mapping[str, str] | None = None, an_hour: int = 12, lines: str = "") -> None:
+                 prefer: Mapping[str, str] | None = None, an_hour: int = 30, lines: str = "") -> None:
         """prefer 是同一个项目几家来源都有时用哪一家：{项目名: 来源名}。an_hour 是一小时最多真的动手几次：
         网页要是被攻破，反复装卸签过名的插件，也不能一直让服务停着、把备份塞满硬盘。lines 是线路清单的网址，不写就用自带的。"""
         self.module, self.root, self.store, self.wait, self.get = module, root, Store(root), wait, get
@@ -252,11 +252,16 @@ class Installer:
         """要装的整组，写成给人看的单子。digest 是它的指纹：确认的是哪一张，动手前就要还是那一张。ask 的 more 是一起点的另外几个。"""
         now, got = self.store.generation(), self._look()
         (offers, bad), have, asked = self._offers(), self._have(now, got), [ask, *ask.get("more", ())]
+        away = {x["project"] or x["name"]: x["title"] or x["name"] for x in got.get("gone", ())}
+        offers = [x for x in offers if x.key not in away or any((x.name, x.source) == (one["name"], one["source"]) for one in asked)]
         target, *more = (self._wanted(one, offers, bad, now, have) for one in asked)
         if more and {x.name for x in (target, *more)} & {*CORE}:
             raise Refused("框架和插件管理需要单独更新")
         if min(len({x.name for x in (target, *more)}), len({x.key for x in (target, *more)})) < len(asked):
             raise Refused("同一个插件只能选择一个版本")
+        for x in (target, *more):
+            if lack := [away[w.project] for w in map(wants.parse, x.depends) if w.project in away]:
+                raise Refused(f"{x.called} 依赖内置插件 {'、'.join(lack)}，它已卸载，请先重新安装")
         offers = [x for x in offers if not self._other_hand(x, now)]
         # 贴过没装的，不会被别的插件顺带装上
         offers = [x for x in offers if x.source != LINK or x in (target, *more) or now.get(x.name, {}).get("source") == LINK]
@@ -309,17 +314,32 @@ class Installer:
 
     # ---------------- 换一代 ----------------
 
-    def _next(self, ask: Mapping[str, Any]) -> tuple[dict[str, dict[str, Any]], set[str]]:
-        """换成什么样：下载、核对、解开，返回新的一代，和事先说好会停的插件。"""
-        now = self.store.generation()
+    def _next(self, ask: Mapping[str, Any]) -> tuple[dict[str, dict[str, Any]], set[str], set[str]]:
+        """换成什么样：下载、核对、解开，返回新的一代、卸掉的内置插件，和事先说好会停的插件。"""
+        now, gone = self.store.generation(), {*self.store.gone()}
+        if ask["do"] == "bring":  # 内置的装回来，它必须依赖的也一起回来
+            away = {x["name"]: Item.of(x, SITE) for x in self._look().get("gone", ())}
+            if ask["name"] not in away:
+                raise Refused(f"{ask['name']} 未卸载，无需重新安装")
+            todo = [away[ask["name"]]]
+            while todo:
+                x = todo.pop()
+                gone.discard(x.name)
+                need = {w.project for w in map(wants.parse, x.depends)}
+                todo += [y for y in away.values() if y.name in gone and (y.key in need or {*y.provides} & {*x.row.get("needs", ())})]
+            return now, gone, set()
         if ask["do"] == "remove":
-            if ask["name"] not in now:
-                raise Refused(f"未在后台安装过 {ask['name']}")
             got = self._look()
+            if ask["name"] not in now and ask["name"] not in {p["name"] for p in got["plugins"]}:
+                raise Refused(f"未安装 {ask['name']}")
+            if ask["name"] in got.get("fixed", ()):
+                raise Refused(f"{ask['name']} 是后台必需的插件，不能卸载")
             lone = unused(ask["name"], self._have(now, got), [n for n, x in now.items() if x.get("auto")], got["replace"])
             if set(ask["also"]) - set(lone):
                 raise Refused("要一并卸载的插件正在被使用，请重新确认")
-            return {k: v for k, v in now.items() if k != ask["name"] and k not in ask["also"]}, set()
+            if ask["name"] not in now:
+                gone.add(ask["name"])
+            return {k: v for k, v in now.items() if k != ask["name"] and k not in ask["also"]}, gone, set()
         group = self._group(ask)
         if group["digest"] != ask["digest"]:
             raise Refused("来源或已安装的插件有变化，与已确认的计划不一致，请重新确认")
@@ -336,7 +356,7 @@ class Installer:
             mine = x["name"] in asked
             auto = not mine and (x["name"] not in now or bool(now[x["name"]].get("auto")))
             out[x["name"]] = {**which, "auto": auto, **({"force": f"{x['version']}@{group['framework']}"} if mine and group["versions"] else {})}
-        return out, {x["name"] for x in group["stops"]}
+        return out, gone, {x["name"] for x in group["stops"]}
 
     def _check(self, number: int) -> dict[str, Any]:
         """试装配，返回要不要改表、哪些步骤旧版受不了、哪些没启动。"""
@@ -353,8 +373,8 @@ class Installer:
             self._at(what, "check")
             # 原来就坏着的不算：试装配看得出来的，和正跑着的服务说没启动的
             old = {*self._look()["broken"], *map(str, read_slip(self.store.slips / "runner.json").get("broken") or [])}
-            after, stops = self._next(ask)
-            new = self.store.add(after)
+            after, gone, stops = self._next(ask)
+            new = self.store.add(after, gone)
             got = self._check(new)
             called = {p["name"]: p["title"] or p["name"] for p in got["plugins"]}
             if got["broken"].keys() - old - stops:  # 记着的可能旧了，说它弄坏了别的之前，再看一次是不是原来就坏的
@@ -369,7 +389,8 @@ class Installer:
         fresh = {n for n, x in after.items() if now.get(n) != x}
         # 换之前好好的，换完也要都起来：更新一个，不能把用它的弄坏了还说装好了
         must = sorted(fresh | {p["name"] for p in got["plugins"] if p["name"] not in old | stops})
-        self._switch({**what, "old": self.store.current, "new": new, "one_way": got["one_way"], "must": must}, got)
+        self._switch({**what, "old": self.store.current, "new": new, "one_way": got["one_way"], "must": must,
+                      "purge": [ask["name"], *ask["also"]] if ask.get("purge") else []}, got)
 
     def _shop(self, ask: Mapping[str, Any]) -> None:
         """改从哪里装，插件不动。"""
@@ -476,12 +497,26 @@ class Installer:
         if once := {n: now[n]["version"] for n in half["one_way"] if n in now}:
             write(self.root / "one_way.json", {**read(self.root / "one_way.json", {}), **once})
         self.store.use(half["new"])
+        left = self._purge(half)
         self.half_file.unlink()
         # 以后服务自己重启，偶尔起不来的就跳过，不用再等它们都好
         write(self.root / "want.json", {**read(self.root / "want.json", {}), "must": ""})
-        self._result(half, state="done", stopped=more.get("stopped", 0), took=more.get("took", {}), saved=half["saved"])
+        cleared = {"purged": not left, "left": left} if half.get("purge") else {}
+        self._result(half, state="done", **cleared, stopped=more.get("stopped", 0), took=more.get("took", {}), saved=half["saved"])
         self.store.tidy()
         self._refresh_after()
+
+    def _purge(self, half: dict[str, Any]) -> str:
+        """卸掉的已经不在跑了，再删它的数据。删到一半断了，开机收拾时会再来一遍。返回没删成的原因。"""
+        if not half.get("purge"):
+            return ""
+        try:
+            done = self._child(f"purge:{','.join(half['purge'])}", half["old"])
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return f"{type(e).__name__}"
+        if done.returncode:
+            log.error("数据没有删掉：\n%s", done.stderr)
+        return _last(done.stderr) if done.returncode else ""
 
     def _back(self, half: dict[str, Any], why: str) -> None:
         """退回旧的一代。数据库改成旧代码认不得的样子了，就连数据一起退：这时新的还没对外开过，不会丢新写的。
@@ -588,7 +623,7 @@ class Installer:
                 return {"id": slip}, "公钥格式错误" if fine else "请求格式错误"
             return off | {"id": slip, "do": do, "name": "" if do == "link" else name, "version": "", "source": "", "force": False, "more": [], "url": url, "key": key}, late
         digest, also = got.get("digest", ""), got.get("also", [])
-        fine = do in dos and isinstance(name, str) and NAME.fullmatch(name) and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{0,64}", digest)
+        fine = do in dos and isinstance(name, str) and bool(NAME.fullmatch(name)) and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{0,64}", digest)
         fine = fine and isinstance(also, list) and len(also) < 100 and all(isinstance(x, str) and NAME.fullmatch(x) for x in also)
         if fine and do == "install":
             more, live = got.get("more", []), self.shops.live()
@@ -596,7 +631,7 @@ class Installer:
         if not fine:
             return {"id": slip}, "请求格式错误"
         ask = off | {"id": slip, "do": do, "name": name, "version": version if do == "install" else "", "source": source}
-        ask |= {"digest": digest, "also": also, "force": got.get("force") is True}
+        ask |= {"digest": digest, "also": also, "force": got.get("force") is True, "purge": do == "remove" and got.get("purge") is True}
         ask["more"] = [{k: x[k] for k in ("name", "version", "source")} for x in got.get("more", [])] if do == "install" else []
         return ask, late
 
@@ -604,7 +639,7 @@ class Installer:
         """取走确认过的条子。写得不对的，编号认得就说一声，认不得就扔掉。"""
         if not self.store.job.is_symlink() and not self.store.job.exists():
             return {}
-        ask, why = self._read(self.store.job, ("install", "remove", *SHOPS, *LINES))
+        ask, why = self._read(self.store.job, ("install", "remove", "bring", *SHOPS, *LINES))
         if ask:
             what = {k: ask[k] for k in ("id", "do", "name", "version") if k in ask}
             self.store.tell(**what, **({"state": "refused", "why": why, "at": int(time.time())} if why else {"state": "working"}))
