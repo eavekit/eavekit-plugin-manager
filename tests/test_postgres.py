@@ -10,7 +10,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 
 DB = os.environ.get("EAVEKIT_TEST_DB", "")
-pytestmark = pytest.mark.skipif(not DB or not shutil.which("pg_dump") or not shutil.which("psql"), reason="没有 PostgreSQL 或它的工具")
+pytestmark = pytest.mark.skipif(not DB.startswith("postgresql") or not shutil.which("pg_dump") or not shutil.which("psql"), reason="没有 PostgreSQL 或它的工具")
 ODD = "一行\u2028二行\u2029三行\x85四行\x0b五行\x0c六行\r\n七行\t\\\\."
 
 
