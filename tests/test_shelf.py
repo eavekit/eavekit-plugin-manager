@@ -87,10 +87,18 @@ def test_one_slow_source_does_not_hold_the_pictures_of_others(shop, tmp_path, mo
 
 @pytest.fixture
 def gh(monkeypatch):
-    """假的 gh：{仓库: 往文件夹里放什么}。"""
+    """假的 gh：{仓库: 往文件夹里放什么}。logs 是 {仓库: 更新日志}，没有的回 404。"""
     has = {}
+    logs = has["logs"] = {}
 
     def run(what, **more):
+        if what[1:3] == ["release", "view"]:
+            return SimpleNamespace(returncode=0, stdout="v9\n", stderr="")
+        if what[1] == "api":
+            repo, _, rest = what[2].removeprefix("repos/").partition("/contents/")
+            assert rest == "CHANGELOG.md?ref=v9"
+            log = logs.get(repo, b"gh: Not Found (HTTP 404)")
+            return SimpleNamespace(returncode=int(repo not in logs or log == b"offline"), stdout=log, stderr=log)
         if what[4] not in has:
             return SimpleNamespace(returncode=1, stderr="release not found")
         has[what[4]](Path(what[6]))
@@ -115,6 +123,19 @@ def test_fill_the_shelf_in_one_go(shop, tmp_path, gh):
     listed.write_text("随便写的")
     with pytest.raises(Refused, match="组织/仓库"):
         shelf.repos(listed)
+
+
+def test_the_shelf_takes_the_changelog_too(shop, gh):
+    link = "见 [CHANGELOG.md](CHANGELOG.md)。"
+    gh[NOTES] = lambda at: wheel(at, "0.3.0", notes=link)
+    with pytest.raises(Refused, match="写在 CHANGELOG.md 里"):  # 说明里只有链接，仓库里又没有
+        shelf.stock(shop.folder, shop.key, [NOTES], lambda new: True)
+    gh["logs"][NOTES] = b"offline"
+    with pytest.raises(Refused, match="没有取到 .* 的更新日志"):
+        shelf.stock(shop.folder, shop.key, [NOTES], lambda new: True)
+    gh["logs"][NOTES] = "# 更新日志\n\n## 0.3.0 - 2026-12-31\n\n**更新内容**\n\n- 能改颜色。\n\n## 0.2.0 - 2026-12-30\n\n旧的。\n".encode()
+    shelf.stock(shop.folder, shop.key, [NOTES], lambda new: True)
+    assert read_index(shop.source)["plugins"][0]["notes"] == "更新内容\n\n- 能改颜色。"
 
 
 def test_the_shelf_stays_as_it_was_when_anything_is_wrong(shop, gh):

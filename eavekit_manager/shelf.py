@@ -29,9 +29,15 @@ def take(repo: str, folder: Path) -> None:
     got = subprocess.run(["gh", "release", "download", "-R", repo, "-D", str(folder), "-p", "*.whl", "-p", "*.tgz"], capture_output=True, text=True)
     if got.returncode:
         raise Refused(f"没有取到 {repo} 的发版：{got.stderr.strip()}")
-    if repo == FRAMEWORK:  # 框架每一版改了什么，写在仓库里，不在安装包里
-        log = subprocess.run(["gh", "api", f"repos/{repo}/contents/CHANGELOG.md", "-H", "accept: application/vnd.github.raw"], capture_output=True)
+    # 每一版改了什么，写在仓库里，不在安装包里。取打标签时的那一份，没有这个文件的写在说明里
+    tag = subprocess.run(["gh", "release", "view", "-R", repo, "--json", "tagName", "-q", ".tagName"], capture_output=True, text=True)
+    if tag.returncode:
+        raise Refused(f"没有取到 {repo} 的版本：{tag.stderr.strip()}")
+    log = subprocess.run(["gh", "api", f"repos/{repo}/contents/CHANGELOG.md?ref={tag.stdout.strip()}", "-H", "accept: application/vnd.github.raw"], capture_output=True)
+    if log.returncode == 0:
         (folder / "CHANGELOG.md").write_bytes(log.stdout)
+    elif b"404" not in log.stderr or repo == FRAMEWORK:  # 断网了不能当成没有
+        raise Refused(f"没有取到 {repo} 的更新日志：{log.stderr.decode('utf-8', 'replace').strip()}")
 
 
 def fill(shop: Path, at: Path, repo: str, packages: Path) -> None:

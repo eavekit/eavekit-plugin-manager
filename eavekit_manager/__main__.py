@@ -123,7 +123,7 @@ def main() -> None:
 
     add("new-key", "生成一对签名的钥匙，在发布插件的电脑上做一次", new_key, file=("私钥存到哪", True))
     add("pack", "把发版的安装包合成 .eave", make, wheel=("后端安装包 .whl", True), folder=("放到哪个文件夹", True), web=("前端安装包 .tgz", False),
-        notes=("打框架时给它的 CHANGELOG.md", False))
+        notes=("仓库里的 CHANGELOG.md，打框架时一定要给", False))
     add("publish", "把文件夹里的 .eave 列成清单并签名", send, folder=("文件夹", True), key=("私钥", True)).add_argument("--days", type=float, default=90, help="清单多少天后过期")
     add("shelf", "照一份仓库清单取最新的发版，打包、列清单、签名，一次做完", stock, list=("清单，一行一个仓库", True), folder=("来源的文件夹", True), key=("私钥", True))
     add("sign", "给单独一个 .eave 签名，给贴链接装的人核对", sign_one, package=("插件包", True), key=("私钥", True))

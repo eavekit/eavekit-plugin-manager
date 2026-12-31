@@ -8,7 +8,7 @@ import zipfile
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from eavekit import PROTOCOL, icon
-from make import ICON, wheel
+from make import ICON, framework, wheel
 
 from eavekit_manager.bundle import Refused, Source, about, fetch, fetch_bundle, fits, framework_want, pack, publish, read_index
 
@@ -138,6 +138,26 @@ def test_packing_checks_the_plugin(shop, tmp_path):
             for n, b in parts.items():
                 z.writestr(n, b.replace("升级记录\n\n### 0.1.0".encode(), "升级记录\n\n### 0.0.9".encode()))
         pack(file)
+
+
+def test_notes_come_from_the_changelog_first(tmp_path):
+    (log := tmp_path / "CHANGELOG.md").write_text("## 0.1.10 - 今天\n\n十。\n\n## 0.1.1 - 昨天\n\n**升级**\n\n- 重启。\n", "utf-8")
+
+    def notes(version, **more):
+        return about(pack(wheel(tmp_path, version, **more), notes=log)[1])["notes"]
+
+    assert notes("0.1.1") == "升级\n\n- 重启。" and notes("0.1.10") == "十。"
+    assert notes("0.1.2", notes="写在说明里。") == "写在说明里。"  # 早先的版本
+
+
+def test_framework_notes_old_and_new(tmp_path):
+    file, log = framework(tmp_path, "0.1.99")
+    assert about(pack(file, notes=log)[1])["notes"] == "跑得更快。"
+    log.write_text("## 0.1.99 - 今天\n\n- 跑得更快。\n", "utf-8")
+    assert about(pack(file, notes=log)[1])["notes"] == "- 跑得更快。"
+    log.write_text("## 0.1.9 - 今天\n\n- 别的。\n", "utf-8")
+    with pytest.raises(Refused, match="没有写 0.1.99"):
+        pack(file, notes=log)
 
 
 def test_sources_must_be_safe_addresses():
