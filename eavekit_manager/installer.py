@@ -544,7 +544,7 @@ class Installer:
         write(self.half_file, half)
         fine = untouched or self._want(half["old"]) == "up"
         self.half_file.unlink()
-        log.error("%s，%s", why, "已退回" if fine else "退回以后旧的也没起来，要人来看")
+        log.error("%s，%s", why, "已回退" if fine else "回退后旧版本仍未启动，请手动检查")
         self._result(half, state="failed", why=why, back=fine, restored=restored, saved=half["saved"])
 
     def _result(self, half: dict[str, Any], **more: Any) -> None:
@@ -644,7 +644,7 @@ class Installer:
             what = {k: ask[k] for k in ("id", "do", "name", "version") if k in ask}
             self.store.tell(**what, **({"state": "refused", "why": why, "at": int(time.time())} if why else {"state": "working"}))
         else:
-            log.warning("扔掉一张看不懂的条子")
+            log.warning("已忽略一个无法识别的请求")
         drop(self.store.job)
         return {} if why else ask
 

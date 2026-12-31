@@ -155,7 +155,7 @@ kit = LiveKit(Site(), [Manager(), Notes()])
 
 ## 前端
 
-现成的页面在 `page.js` 和 `page.css` 中，颜色跟随站点。用法见 [examples/shell.js](examples/shell.js)：
+现成的页面在 `page.js` 和 `page.css` 中，颜色跟随站点。页面自动加载 `page.css`，站点无需另外引入，已引入的可以保留。用法见 [examples/shell.js](examples/shell.js)：
 
 ```js
 import { checkPlugin, createKit } from 'eavekit-web'
@@ -293,7 +293,7 @@ python -m eavekit_manager shelf shelf.txt plugins/ ~/.config/eave.key
 
 ## 升级记录
 
-### 0.9.1
+### 0.9.2
 
 各版本的更新内容、升级方法和能否回退，见 [CHANGELOG.md](CHANGELOG.md)。
 
