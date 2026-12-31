@@ -299,7 +299,7 @@ def test_back_to_the_built_in_framework(world, shop):
     shop.put_framework("0.1.98")
     assert world.install("0.1.0")["state"] == "done" and world.install("0.1.98", "eavekit")["state"] == "done"
     world.add("要留着")
-    assert command().returncode != 0 and "还在跑" in command().stderr
+    assert command().returncode != 0 and "正在运行" in command().stderr
     world.end()
     write(world.root / "eave/changing.json", {})
     assert command().returncode != 0
