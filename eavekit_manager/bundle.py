@@ -85,14 +85,24 @@ def fetch(url: str, most: int = MOST) -> bytes:
 # ---------------------------------------------------------------- 打包
 
 
-def _whats_new(readme: str, version: str) -> str:
-    """说明的「升级记录」里这一版写了什么。框架的写在 CHANGELOG.md 里，一段一版。"""
-    if ours := re.search(rf"^框架 {re.escape(version)}[^：\n]*：(.+)$", readme, re.M):
-        return ours[1].strip()
-    got = re.search(rf"^### +{re.escape(version)}\b[^\n]*\n(.*?)(?=^#{{2,3}} |\Z)", readme, re.M | re.S)
-    if not got or not got[1].strip():
-        raise Refused(f"说明的升级记录里没有写 {version} 改了什么")
-    return got[1].strip()
+def _logged(log: str, version: str) -> str:
+    """CHANGELOG.md 里这一版写了什么，没写就是空。页面照原样显示文字，所以小标题去掉星号。早先框架的是一段一版。"""
+    if got := re.search(rf"^## +{re.escape(version)}(?![\w.])[^\n]*\n(.*?)(?=^## |\Z)", log, re.M | re.S):
+        return re.sub(r"^\*\*(.+?)\*\*$", r"\1", got[1].strip(), flags=re.M)
+    ours = re.search(rf"^框架 {re.escape(version)}(?![\w.])[^：\n]*：(.+)$", log, re.M)
+    return ours[1].strip() if ours else ""
+
+
+def _whats_new(readme: str, version: str, log: str = "") -> str:
+    """这一版改了什么。先看更新日志，没有写的，看说明的「升级记录」：早先的版本写在那里。"""
+    if new := _logged(log, version):
+        return new
+    got = re.search(rf"^### +{re.escape(version)}(?![\w.])[^\n]*\n(.*?)(?=^#{{2,3}} |\Z)", readme, re.M | re.S)
+    if not got or not (told := got[1].strip()):
+        raise Refused(f"更新日志和说明的升级记录里都没有写 {version} 改了什么")
+    if "](CHANGELOG.md)" in told and "\n" not in told:  # 只有一句链接，在后台点不开
+        raise Refused(f"{version} 的更新内容写在 CHANGELOG.md 里，要用 --notes 给它")
+    return told
 
 
 def pack(wheel: Path, web: Path | None = None, notes: Path | None = None) -> tuple[str, bytes]:
@@ -100,7 +110,7 @@ def pack(wheel: Path, web: Path | None = None, notes: Path | None = None) -> tup
 
     插件类从安装包的入口点 eavekit.plugins 找，在 pyproject.toml 里写 [project.entry-points."eavekit.plugins"]。
     前端安装包里有 page.js 的，页面能在后台直接加载；没有的只装后端。
-    框架也这样打，notes 给它的 CHANGELOG.md。"""
+    notes 是仓库里的 CHANGELOG.md，安装包里没有它。框架一定要给，插件把更新内容写在说明里的可以不给。"""
     with zipfile.ZipFile(wheel) as z:
         inside = {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
     info = next(n.rsplit("/", 1)[0] for n in inside if n.endswith(".dist-info/METADATA"))
@@ -130,7 +140,7 @@ def pack(wheel: Path, web: Path | None = None, notes: Path | None = None) -> tup
         if "page.js" in shipped:
             files |= {f"web/{n}": data for n, data in shipped.items() if n != "package.json"}
     told_here = {"name": name, "version": version, "title": const.get("title", name), "protocol": const["protocol"], "module": module}
-    told_here |= {"notes": _whats_new(readme, version), "about": const.get("about", "")}
+    told_here |= {"notes": _whats_new(readme, version, notes.read_text("utf-8") if notes else ""), "about": const.get("about", "")}
     if why := written.bad_tags(const.get("tags", ())):
         raise Refused(why)
     if not const.get("project"):
@@ -148,7 +158,7 @@ def _framework(told: Any, code: str, notes: Path | None) -> dict[str, Any]:
         raise Refused("没有在 protocol.py 里找到协议版本")
     version = told["Version"].split("+")[0]
     return {"name": "eavekit", "version": version, "title": "屋檐框架", "protocol": f"{got[1]}.{got[2]}", "module": "eavekit:Kit",
-            "notes": _whats_new(notes.read_text("utf-8"), version), "project": FRAMEWORK, "essential": True, **{k: [] for k in written.LISTS}}
+            "notes": _whats_new("", version, notes.read_text("utf-8")), "project": FRAMEWORK, "essential": True, **{k: [] for k in written.LISTS}}
 
 
 def _finish(mine: dict[str, Any], told: Any, files: dict[str, bytes], readme: str) -> tuple[str, bytes]:
