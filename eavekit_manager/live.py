@@ -172,7 +172,7 @@ class LiveKit(Kit):
     def router(self) -> APIRouter:
         def gate(asked: HTTPConnection) -> None:
             if not self.is_on(self._homes[asked.scope["endpoint"]]):
-                raise HTTPException(503, "此功能已停用")
+                raise HTTPException(503, "此插件已停用，请在“插件”中启用")
 
         out = APIRouter()
         out.include_router(super().router(), dependencies=[Depends(gate)])

@@ -1,14 +1,18 @@
 // 现成的管理页，颜色跟着站点的变量走，见 page.css。站点可以不用它，自己照 index.js 写。
-import { h, nextTick, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
+import { h, nextTick, reactive, watch } from 'vue'
 import { createManager, newer, ordered, paged, search, updates } from './index.js'
+import { inZone, page, stamp } from './parts.js'
 
 export const createPage = (host, options = {}) => {
+  inZone(host)
   // 站点自己的验证窗口可能被这里的弹窗盖住，验证的时候先让开
   const verify = host.verify && (async what => { s.away = true; try { return await host.verify(what) } finally { s.away = false } })
   const manager = createManager({ api: host.api, verify }, options)
   const may = host.can?.('manager:install') ?? true
-  const s = reactive({ away: false, spent: 0, picked: {}, tab: 'here', plugins: [], gone: [], purge: false, can: false, list: [], bad: [], names: {}, at: 0, busy: '', said: '', wrong: false, ask: null, find: '', tag: '', page: 1, size: 10, also: true, turning: '', failed: null, sources: [], authors: [], from: '', url: '', called: '', open: '', back: 0, lost: {}, github: null, line: '', shop: { name: '', url: '', key: '' } })
-  const say = (text, wrong = false) => { s.said = text; s.wrong = wrong }
+  const s = reactive({ away: false, spent: 0, picked: {}, tab: 'here', plugins: [], gone: [], purge: false, can: false, list: [], bad: [], names: {}, at: 0, busy: '', ask: null, find: '', tag: '', page: 1, also: true, turning: '', failed: null, sources: [], authors: [], from: '', url: '', called: '', open: '', back: 0, lost: {}, github: null, line: '', shop: { name: '', url: '', key: '' } })
+  // 提示和报错由外框显示。换了页面再回来，外框是新的
+  let frame
+  const say = (text, wrong = false) => Object.assign(frame.s, { said: wrong ? '' : text, wrong: wrong ? text : '' })
   // 截图在清单后面才到，到了再看一眼
   let gone = false, watching = false
   const wait = options.wait ?? (ms => new Promise(r => setTimeout(r, ms)))
@@ -27,7 +31,8 @@ export const createPage = (host, options = {}) => {
   }
   const run = async (busy, what) => {
     if (s.busy) return
-    Object.assign(s, { busy, said: '' })
+    s.busy = busy
+    say('')
     try { await what() } catch (e) { say(e.message, true) }
     s.busy = ''
     await load().catch(e => say(e.message, true))
@@ -135,7 +140,7 @@ export const createPage = (host, options = {}) => {
   let top
   const flip = to => { s.page = to; s.ask = null; nextTick(() => { top?.focus({ preventScroll: true }); top?.scrollIntoView({ block: 'start' }) }) }
   const pages = (list, line) => {
-    const { pages, now, rows } = paged(list, s.page, s.size)
+    const { pages, now, rows } = paged(list, s.page, 10)
     return [
       h('ul', { ref: el => { top = el }, tabindex: -1, 'aria-label': pages > 1 ? `第 ${now} 页，共 ${pages} 页` : undefined }, rows.map(line)),
       pages > 1 && h('nav', { class: 'eave-pages', 'aria-label': '翻页' }, [
@@ -147,7 +152,7 @@ export const createPage = (host, options = {}) => {
   }
   const field = (label, value, onInput, more = {}) => h('label', { class: 'eave-find' }, [h('span', label), h('input', { value, onInput: e => onInput(e.target.value), autocomplete: 'off', autocapitalize: 'off', spellcheck: false, required: true, ...more })])
   const form = (yes, go, inside) => h('form', { onSubmit: e => { e.preventDefault(); go() } }, [...inside, h('div', [h('button', { class: 'eave-main', disabled: !!s.busy }, yes)])])
-  const when = at => new Date(at * 1000).toLocaleString('zh-CN', { timeZone: host.zone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  const when = at => stamp(at * 1000)
   const state = x => ({ ok: '连接正常', off: '已停用', bad: '检查失败' })[x.state] + (x.at ? `，上次检查：${when(x.at)}` : '')
   const news = v => h('div', { class: 'eave-news' }, [h('b', v.version), h('pre', v.notes)])
   // 来源给人看的名字，去掉了的来源只剩代号
@@ -163,7 +168,7 @@ export const createPage = (host, options = {}) => {
       title: many ? `${does}${many}？` : `${does} ${main.title} ${main.version}？`, lead: `尚未开始${does}，点击“确认${does}”后执行。`,
       yes: plan.items.length > 1 ? `确认${does}，一共 ${plan.items.length} 个` : `确认${does}`, go: () => install(plan, many || ` ${main.title} `, does),
       body: [
-        plan.by && h('p', [h('b', `${plan.by.name} 签名`), ' ', small(`指纹 ${plan.by.mark}`)]),
+        plan.by && h('p', [h('b', `${plan.by.name} 签名`), ' ', small(`公钥指纹 ${plan.by.mark}`)]),
         plan.by && able.length > 0 && small(`涉及的能力：${[...new Set(able)].map(c => s.names[c] ?? c).join('、')}`),
         h('p', up ? '更新前会自动备份，后台将中断几秒；失败时自动回退。' : '插件将在此服务器上运行，并可访问全部数据，请只安装可信的插件。安装前会自动备份，后台将中断几秒；失败时自动回退。'),
         plan.versions.length > 0 && h('div', { class: 'eave-bad' }, [h('b', '版本不兼容，将强制安装：'), ...plan.versions.map(f => h('div', f)), h('div', '启动失败时自动回退。插件或框架版本变化后需要重新确认。')]),
@@ -201,14 +206,14 @@ export const createPage = (host, options = {}) => {
       title: `安装 ${s.ask.plugin.title} ${s.ask.plugin.version}？`, lead: '尚未开始安装，点击“确认安装”后执行。', yes: '确认安装', go: () => bring(s.ask.plugin),
       body: [h('p', '此插件为站点内置，无需下载。如保留了数据和设置，可继续使用。')]
     }),
-    drop: () => ({ title: `移除${s.ask.title}？`, body: [h('p', s.ask.what)], yes: '确认移除', go: s.ask.go }),
+    drop: () => ({ title: `${s.ask.verb}${s.ask.title}？`, body: [h('p', s.ask.what)], yes: `确认${s.ask.verb}`, go: s.ask.go }),
     stranger: () => ({
-      title: '未信任的作者', body: [h('p', s.ask.why), h('p', '信任后，可以安装此作者签名的所有插件。请先向作者本人核对指纹。'), field('名称', s.called, v => { s.called = v }, { maxlength: 40, pattern: '[\\p{L}\\p{N}_.\\-]+' })],
+      title: '未信任的作者', body: [h('p', s.ask.why), h('p', '信任后，可以安装此作者签名的所有插件。请先向作者本人核对公钥指纹。'), field('名称', s.called, v => { s.called = v }, { maxlength: 40, pattern: '[\\p{L}\\p{N}_.\\-]+' })],
       yes: '信任此作者', go: welcome
     }),
-    busy: () => ({ title: s.ask.title, body: [h('p', { role: 'status' }, STEPS[s.ask.step] ? `正在${STEPS[s.ask.step]}` : '后台将中断几秒，完成后在此显示结果。'), lasted()], no: '隐藏' }),
+    busy: () => ({ title: s.ask.title, body: [h('p', { role: 'status' }, STEPS[s.ask.step] ? `正在${STEPS[s.ask.step]}` : '后台将中断几秒，完成后在此显示结果。'), lasted()], no: '关闭（在后台继续）' }),
     done: () => ({ title: s.ask.title, bad: s.ask.bad, body: [h('p', { role: 'status' }, s.ask.text)], no: '关闭',
-      ...(s.ask.fresh && settable(s.ask.fresh) ? { yes: '打开设置', go: () => { const { fresh } = s.ask; s.ask = null; nextTick(() => options.settings(fresh)) } } : {}) })
+      ...(s.ask.fresh && settable(s.ask.fresh) ? { yes: '设置', go: () => { const { fresh } = s.ask; s.ask = null; nextTick(() => options.settings(fresh)) } } : {}) })
   }
   let dialog
   const pop = () => {
@@ -218,7 +223,7 @@ export const createPage = (host, options = {}) => {
       onKeydown: e => e.stopPropagation(), // 弹窗开着，站点的快捷键别跟着动
       onClose: () => { if (!dialog?.open && s.ask && !s.away) s.ask = null }
     }, it && h('form', { onSubmit: e => { e.preventDefault(); it.go?.() } }, h('div', { class: 'eave-sheet' }, [
-      h('h2', { id: 'eave-dialog-title', class: it.bad && 'eave-bad' }, it.title),
+      h('h2', { id: 'eave-dialog-title', tabindex: -1, autofocus: true, class: it.bad && 'eave-bad' }, it.title),
       h('div', { class: 'eave-body', tabindex: 0 }, [it.lead && h('p', h('b', it.lead)), ...it.body]),
       h('div', { class: 'eave-foot' }, [
         button(it.no ?? '取消', () => { s.ask = null }, { disabled: false, class: s.ask.kind === 'done' && !it.yes && 'eave-main' }),
@@ -326,7 +331,7 @@ export const createPage = (host, options = {}) => {
       live.length > 1 && h('div', { class: 'eave-tags', role: 'group', 'aria-label': '来源' }, [only('全部来源', ''), ...live.map(x => only(from(x.name), x.name))]),
       one && h('p', { class: ['eave-state', { 'eave-bad': one.state === 'bad' }] }, state(one)),
       pick(every),
-      cards.length ? h('div', { class: 'eave-market' }, pages(cards, card)) : h('p', s.list.length ? '未找到匹配的插件' : '来源中暂无插件'),
+      cards.length ? h('div', { class: 'eave-market' }, pages(cards, card)) : h('p', { class: 'none' }, s.list.length ? '未找到匹配的插件' : '来源中暂无插件'),
       chosen.length > 0 && h('div', { class: 'eave-chosen', role: 'group', 'aria-label': '已选插件' }, [
         h('span', { role: 'status' }, `已选 ${chosen.length} 个`), button('取消选择', () => { s.picked = {} }), button('批量安装', () => together(chosen), { class: 'eave-main' })
       ]),
@@ -335,7 +340,8 @@ export const createPage = (host, options = {}) => {
   }
   const here = () => {
     const found = kept(search(ordered(s.plugins), s.find))
-    return [find('名称、简介或标签'), pick(s.plugins), found.length || !s.plugins.length ? pages(found, row) : h('p', '未找到匹配的插件')]
+    if (!s.plugins.length) return [h('p', { class: 'none' }, '暂无插件')]
+    return [find('名称、简介或标签'), pick(s.plugins), found.length ? pages(found, row) : h('p', { class: 'none' }, '未找到匹配的插件')]
   }
   // GitHub 那一行：贴链接装的从那里下，能选走哪条线路
   const speed = n => n == null ? '' : n < 1 ? '连接失败' : n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB/s` : `${(n / 1048576).toFixed(1)} MB/s`
@@ -345,7 +351,7 @@ export const createPage = (host, options = {}) => {
     return h('li', { key: 'github /' }, [
       h('div', { class: 'eave-what' }, [h('strong', 'GitHub'), small('用于通过链接安装的插件'), small(`线路：${says}`, mirror !== 'auto' && !now)]),
       may && h('div', { class: 'eave-acts' }, button('切换线路', () => { s.ask = s.ask?.kind === 'line' ? null : { kind: 'line' }; s.line = mirror }, { 'aria-expanded': s.ask?.kind === 'line' })),
-      s.ask?.kind === 'line' && h('form', { class: 'eave-ask', onSubmit: e => { e.preventDefault(); shift('line', 'GitHub 下载线路已切换', () => manager.line(s.line)) } }, [
+      s.ask?.kind === 'line' && h('form', { class: 'eave-ask', onSubmit: e => { e.preventDefault(); shift('line', '已切换 GitHub 下载线路', () => manager.line(s.line)) } }, [
         h('fieldset', { class: 'eave-lines', disabled: !!s.busy }, [h('legend', 'GitHub 下载线路'), ...[{ id: 'auto', name: '自动' }, ...lines].map(x => h('label', { key: x.id }, [
           h('input', { type: 'radio', name: 'eave-line', value: x.id, checked: s.line === x.id, onChange: () => { s.line = x.id } }), h('span', x.name), x.id === 'auto' ? small('自动选择最快线路') : small(speed(x.speed), x.speed === 0)
         ]))]),
@@ -362,7 +368,7 @@ export const createPage = (host, options = {}) => {
     ])
   }
   const sources = () => {
-    const drop = (title, what, go) => h('div', { class: 'eave-acts' }, button('移除', () => { s.ask = { kind: 'drop', title, what, go } }))
+    const drop = (verb, title, what, go) => h('div', { class: 'eave-acts' }, button(verb, () => { s.ask = { kind: 'drop', verb, title, what, go } }))
     const add = () => shift('add', `已添加来源 ${s.shop.name.trim()}`, () => manager.addSource({ name: s.shop.name.trim(), url: s.shop.url.trim(), key: s.shop.key.trim() }), () => { s.shop = { name: '', url: '', key: '' } })
     const set = k => v => { s.shop[k] = v }
     return [
@@ -370,40 +376,37 @@ export const createPage = (host, options = {}) => {
         h('div', { class: 'eave-what' }, [
           h('strong', from(x.name)), h('small', x.url || '服务器上的文件夹'), small(state(x), x.state === 'bad'), x.why && small(x.why, true), small(`公钥指纹 ${x.mark}`)
         ]),
-        may && !x.written && drop(`来源 ${from(x.name)}`, '从此来源安装的插件会保留，但不再收到更新。对应的作者仍受信任，如不再需要，请一并移除。', () => shift('drop', `已移除来源 ${from(x.name)}`, () => manager.removeSource(x.name))),
+        may && !x.written && drop('移除', `来源 ${from(x.name)}`, '从此来源安装的插件会保留，但不再收到更新。对应的作者仍受信任，如不再需要，请一并取消信任。', () => shift('drop', `已移除来源 ${from(x.name)}`, () => manager.removeSource(x.name))),
         h('input', {
           type: 'checkbox', role: 'switch', checked: x.state !== 'off', disabled: !may || (!!s.busy && s.busy !== `source ${x.name}`), 'aria-label': `来源 ${from(x.name)}`, 'aria-busy': s.busy === `source ${x.name}` || undefined,
           onClick: e => { e.preventDefault(); const on = x.state === 'off'; shift(`source ${x.name}`, `来源 ${from(x.name)} 已${on ? '启用' : '停用'}`, () => manager.turnSource(x.name, on, from(x.name))) }
         })
       ])).concat(s.github?.lines.length ? [github()] : [])),
-      may && h('div', { class: 'eave-add' }, [h('h3', '添加来源'), form(s.busy === 'add' ? '添加中' : '添加', add, [
+      may && h('div', { class: 'eave-add' }, [h('h3', '添加来源'), form(s.busy === 'add' ? '保存中' : '保存', add, [
         field('名称', s.shop.name, set('name'), { maxlength: 40, pattern: '[\\p{L}\\p{N}_.\\-]+' }),
         field('地址', s.shop.url, set('url'), { type: 'url', pattern: 'https://.*', placeholder: 'https://' }),
-        field('发布者公钥', s.shop.key, set('key'), { pattern: '[A-Za-z0-9+/]{43}=' })
+        field('作者公钥', s.shop.key, set('key'), { pattern: '[A-Za-z0-9+/]{43}=' })
       ])]),
       s.authors.length > 0 && h('h3', '受信任的作者'),
       s.authors.length > 0 && h('ul', { class: 'eave-from' }, s.authors.map(x => h('li', { key: x.mark }, [
         h('div', { class: 'eave-what' }, [h('strong', x.name), small(`公钥指纹 ${x.mark}`)]),
-        may && !x.used && drop(`作者 ${x.name}`, '已安装的插件会保留，但不能再安装此作者的新插件。', () => shift('drop', `已取消信任 ${x.name}`, () => manager.removeAuthor(x)))
+        may && !x.used && drop('取消信任', `作者 ${x.name}`, '已安装的插件会保留，但不能再安装此作者的新插件。', () => shift('drop', `已取消信任 ${x.name}`, () => manager.removeAuthor(x)))
       ])))
     ]
   }
-  return {
-    name: 'EavekitManager',
-    setup() {
-      const small = matchMedia('(max-width: 600px)'), fit = () => { s.size = small.matches ? 8 : 10 }
-      fit()
-      watch(() => !!s.ask && s.ask.kind !== 'line' && !s.away, on => { if (on && !dialog.open) dialog.showModal(); else if (!on && dialog.open) dialog.close() }, { flush: 'post' })
-      onMounted(() => { gone = false; small.addEventListener('change', fit); load().catch(e => say(e.message, true)) })
-      onBeforeUnmount(() => { gone = true; small.removeEventListener('change', fit) })
-      const tab = (text, name) => button(text, () => { Object.assign(s, { tab: name, ask: null, tag: '', find: '', page: 1, open: '' }); say('') }, { 'aria-pressed': s.tab === name, disabled: false })
-      return () => h('section', { class: 'eave-manager' }, [
-        h('nav', [tab('已安装', 'here'), s.can && tab('市场', 'shop'), s.can && s.sources.length > 0 && tab('来源', 'sources'), s.can && button(s.busy === 'refresh' ? '检查中' : '检查更新', refresh, { class: 'eave-look' })]),
-        h('p', { class: ['eave-said', { 'eave-bad': s.wrong }], role: 'status' }, s.said),
-        ...(s.tab === 'sources' ? [] : s.bad).map(b => h('p', { class: 'eave-bad' }, b)),
-        ...{ here, shop, sources }[s.tab](),
-        pop()
-      ])
-    }
-  }
+  const tab = (text, name) => button(text, () => { Object.assign(s, { tab: name, ask: null, tag: '', find: '', page: 1, open: '' }); say('') }, { 'aria-pressed': s.tab === name, disabled: false })
+  return page('manager', '插件', {
+    load, leave: () => { gone = true },
+    enter: k => {
+      frame = k; gone = false
+      // 离开时正在装，回来后接着显示
+      watch(() => k.s.ready && !!s.ask && s.ask.kind !== 'line' && !s.away, on => { if (on && !dialog.open) dialog.showModal(); else if (!on && dialog?.open) dialog.close() }, { flush: 'post' })
+    },
+    view: () => h('section', { class: 'eave-manager' }, [
+      h('nav', [tab('已安装', 'here'), s.can && tab('市场', 'shop'), s.can && s.sources.length > 0 && tab('来源', 'sources'), s.can && button(s.busy === 'refresh' ? '检查中' : '检查更新', refresh, { class: 'eave-look' })]),
+      ...(s.tab === 'sources' ? [] : s.bad).map(b => h('p', { class: 'eave-bad' }, b)),
+      ...{ here, shop, sources }[s.tab](),
+      pop()
+    ])
+  })
 }

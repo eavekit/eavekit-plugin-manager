@@ -285,7 +285,7 @@ def _well_written(told: dict[str, Any]) -> None:
         if not NAME.fullmatch(told["name"]) or not VERSION.fullmatch(told["version"]) or not re.fullmatch(r"\d{1,6}\.\d{1,6}", told["protocol"]):
             raise Refused("插件名称或版本格式错误")
         if told["project"] and not wants.PROJECT.fullmatch(told["project"]):
-            raise Refused(f"{told['name']} 的 project 格式应为「组织/仓库」")
+            raise Refused(f"{told['name']} 的 project 格式应为“组织/仓库”")
         SpecifierSet(told["python"])
         for line in told["requires"]:
             Requirement(line)

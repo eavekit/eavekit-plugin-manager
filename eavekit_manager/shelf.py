@@ -20,7 +20,7 @@ def repos(file: Path) -> list[str]:
     """清单文件里一行一个仓库，# 后面是说明。"""
     out = [x for line in file.read_text("utf-8").splitlines() if (x := line.partition("#")[0].strip())]
     if wrong := [x for x in out if not re.fullmatch(r"[\w.-]+/[\w.-]+", x)]:
-        raise Refused(f"{'、'.join(wrong)} 要写成「组织/仓库」")
+        raise Refused(f"{'、'.join(wrong)} 格式应为“组织/仓库”")
     return out
 
 

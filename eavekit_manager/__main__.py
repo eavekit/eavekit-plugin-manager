@@ -73,7 +73,7 @@ def built_in(args) -> None:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise SystemExit("管安装的还在跑，先停下它再来") from None
+            raise SystemExit("安装程序正在运行，请先停止后重试") from None
         if (args.data / "changing.json").exists():
             raise SystemExit("上次换版本做到一半，先用现在的镜像开一次，等它收拾完再来")
         gone = store.built_in(CORE)
@@ -121,7 +121,7 @@ def main() -> None:
         one.set_defaults(run=run)
         return one
 
-    add("new-key", "生成一对签名的钥匙，在发布插件的电脑上做一次", new_key, file=("私钥存到哪", True))
+    add("new-key", "生成一对签名密钥，在发布插件的电脑上执行一次", new_key, file=("私钥存到哪", True))
     add("pack", "把发版的安装包合成 .eave", make, wheel=("后端安装包 .whl", True), folder=("放到哪个文件夹", True), web=("前端安装包 .tgz", False),
         notes=("仓库里的 CHANGELOG.md，打框架时一定要给", False))
     add("publish", "把文件夹里的 .eave 列成清单并签名", send, folder=("文件夹", True), key=("私钥", True)).add_argument("--days", type=float, default=90, help="清单多少天后过期")

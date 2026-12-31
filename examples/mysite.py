@@ -115,14 +115,14 @@ ALLOW = f"'sha256-{base64.b64encode(hashlib.sha256(IMPORTS.encode()).digest()).d
 POLICY = f"default-src 'none'; script-src 'self' {ALLOW}; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 FILES = {
     "shell.js": HERE / "shell.js", "shell.css": HERE / "shell.css",
-    "index.js": HERE.parent / "web/index.js", "page.js": HERE.parent / "web/page.js", "page.css": HERE.parent / "web/page.css",
+    "index.js": HERE.parent / "web/index.js", "page.js": HERE.parent / "web/page.js", "parts.js": HERE.parent / "web/parts.js", "page.css": HERE.parent / "web/page.css",
     "vue.js": Path(os.environ.get("EXAMPLE_VUE", HERE / "vue.js")), "eavekit-web.js": Path(os.environ.get("EXAMPLE_WEB", HERE / "eavekit-web.js")),
 }
 
 
 def page():
     out = HTMLResponse(f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>屋檐小样</title>
-<link rel="stylesheet" href="/shell/page.css"><link rel="stylesheet" href="/shell/shell.css"><div id="app"></div>
+<link rel="stylesheet" href="/shell/shell.css"><div id="app"></div>
 <script type="importmap">{IMPORTS}</script><script type="module" src="/shell/shell.js"></script></html>""", headers={"content-security-policy": POLICY})
     out.set_cookie("key", "owner", httponly=True, samesite="strict")
     return out
