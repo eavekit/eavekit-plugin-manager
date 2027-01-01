@@ -9,8 +9,9 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ from urllib.parse import unquote
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from packaging.version import Version
 
-from . import shots
+from . import official, shots
 from .bundle import LISTED, MOST, Refused, Source, about, picture, read_index, signed, tags
 from .net import SECONDS, fetch_public, split
 from .roads import Roads
@@ -56,6 +57,10 @@ def _print(asset: Mapping[str, Any]) -> str:
     return got[1] if fine else ""
 
 
+def _backup(source: Source, url: str) -> str:
+    return official.BACKUP + url.removeprefix(source.url)
+
+
 def is_key(key: Any) -> bool:
     try:
         Ed25519PublicKey.from_public_bytes(base64.b64decode(key, validate=True))
@@ -65,14 +70,21 @@ def is_key(key: Any) -> bool:
 
 
 class Shops:
-    def __init__(self, root: Path, written: Sequence[Source], get: Callable[..., bytes] = fetch_public, lines: str = "") -> None:
-        """lines 是线路清单的网址，见 roads.py。"""
+    def __init__(self, root: Path, written: Sequence[Source], get: Callable[..., bytes] = fetch_public, lines: str = "",
+                 built_in: Source | None = None) -> None:
+        """lines 是线路清单的网址，见 roads.py。built_in 是内置的官方来源，和配置文件里写的一样可信；已经有同名的来源就不用它。"""
         self.root, self.written, self.get = root, {s.name: s for s in written}, get
         self.file, self.links = root / "sources.json", root / "links"
         self.roads = Roads(root, lines)
         self._asked: dict[str, float] = {}
         if LINK in self.written:
             raise ValueError(f"来源不能叫 {LINK}")
+        self.built_in, self._tired = "", 0.0  # 内置的那个叫什么，没有就是空的；它的第一个地址刚才连不上，歇到什么时候
+        self._key = root / "official.json"  # 官方来源用到第几把公钥
+        if built_in and built_in.name not in self.written and built_in.name not in {x["name"] for x in self._told()["added"]}:
+            self.built_in = built_in.name
+            used = read(self._key, "")
+            self.written[built_in.name] = replace(built_in, key=used) if used in official.KEYS else built_in
 
     # ---------------- 来源 ----------------
 
@@ -85,6 +97,14 @@ class Shops:
     def every(self) -> dict[str, Source]:
         added = {x["name"]: Source(**x) for x in self._told()["added"]}
         return {**added, **self.written}  # 重名的，配置文件说了算
+
+    def _own(self, source: Source) -> bool:
+        """配置文件里写的，照原来的取，可以是文件夹，不用镜像。"""
+        return source.name in self.written and source.name != self.built_in
+
+    def counted(self, name: str) -> str:
+        """它的清单序号记在哪个名字下。内置的每把公钥各记各的，也不和以前自己写的 main 混在一起。"""
+        return f"{name}@{mark(self.written[name].key)}" if name == self.built_in else name
 
     def called(self, name: str) -> str:
         """给人看的名字。去掉了的来源只剩原来的名字。"""
@@ -99,7 +119,7 @@ class Shops:
         """until 是到什么时候为止，一个来源再慢，也不能让别的都等着。配置文件里写的照原来的取，可以是文件夹；后台加的只能是外面的网址。"""
         if source.name == LINK:
             return lambda url: (self.links / url.rsplit("/", 1)[1]).read_bytes()
-        if source.name in self.written:
+        if self._own(source):
             return partial(own, most=most)
 
         def get(url: str) -> bytes:
@@ -111,28 +131,59 @@ class Shops:
         return get
 
     def through(self, run: Callable[[Callable[[str], bytes]], Any], source: Source, own: Callable[..., bytes], until: float = 0, most: int = MOST) -> Any:
-        """照能走的线路一条条试，run 拿到取东西的函数，核对不过就抛错，换下一条。只有后台加的、放在 GitHub 上的来源才有几条。"""
+        """照能走的线路一条条试，run 拿到取东西的函数，核对不过就抛错，换下一条。内置的，和后台加的、放在 GitHub 上的来源才有几条。"""
         get, wrong = self.getter(source, own, until, most), None
-        if source.name == LINK or source.name in self.written:
+        if source.name == LINK or self._own(source):
             return run(get)
         tried = []
-        for way, swap in self.roads.each(source.url):
+        for way, swap in self._each(source):
             try:
                 out = run(lambda url, swap=swap: get(swap(url)))
-                for x in tried:  # 别的线路有，它们没有，才算它们的错
+                for x in filter(None, tried):  # 别的线路有，它们没有，才算它们的错
                     self.roads.failed(x)
                 return out
             except (OSError, Refused) as e:
+                if not way:
+                    self._tired = time.monotonic() + 3600
                 tried.append(way)
                 wrong = wrong or e
         raise wrong or OSError("没有可用线路")
 
+    def _each(self, source: Source) -> Iterator[tuple[str, Callable[[str], str]]]:
+        """和 roads.each 一样。内置的先走它自己的网址，代号是空的，不行再走放在 GitHub 上的那份。"""
+        if source.name != self.built_in:
+            yield from self.roads.each(source.url)
+            return
+        if time.monotonic() >= self._tired:
+            yield "", lambda url: url
+        for way, swap in self.roads.each(official.BACKUP):
+            yield way, lambda url, swap=swap: swap(_backup(source, url))
+
+    def _others(self, source: Source) -> list[Callable[[str], str]]:
+        """直连不行时，清单还能从哪里取。"""
+        if self._own(source):
+            return []
+        if source.name != self.built_in:
+            return self.roads.mirrors(source.url)
+        return [lambda url, swap=swap: swap(_backup(source, url)) for swap in (lambda url: url, *self.roads.mirrors(official.BACKUP))]
+
     def listing(self, source: Source, last: int, own: Callable[..., bytes], until: float = 0) -> dict[str, Any]:
+        """来源的清单。内置的用上了后一把公钥，就记下来，以后不再认前面的。"""
+        if source.name != self.built_in:
+            return self._newest(source, last, own, until)
+        keys = official.KEYS[official.KEYS.index(source.key) + 1:] if source.key in official.KEYS else ()
+        got = self._newest(source, last, own, until, keys)
+        if got["key"] != source.key:
+            write(self._key, got["key"])
+            self.written[source.name] = replace(source, key=got["key"])
+        return got
+
+    def _newest(self, source: Source, last: int, own: Callable[..., bytes], until: float, later: Sequence[str] = ()) -> dict[str, Any]:
         """来源的清单，last 是上次看到第几份。镜像可能拿旧的来，签名照样是真的，所以先直连；连不上才问镜像，要里面最新的那份。"""
-        others = [] if source.name in self.written else self.roads.mirrors(source.url)
+        others = self._others(source)
         soon = time.monotonic() + 15 if others else 0  # 还有镜像可问，就不在直连上等太久
         try:
-            return read_index(source, last, self.getter(source, own, min(until or soon, soon or until)))
+            return read_index(source, last, self.getter(source, own, min(until or soon, soon or until)), later)
         except Refused as e:
             if not others or not isinstance(e.__cause__, OSError):  # 连上了，是清单自己不对
                 raise
@@ -140,7 +191,7 @@ class Shops:
 
         def one(swap: Callable[[str], str]) -> dict[str, Any] | None:
             try:
-                return read_index(source, last, lambda url: get(swap(url)))
+                return read_index(source, last, lambda url: get(swap(url)), later)
             except (OSError, Refused):
                 return None
 
@@ -148,7 +199,7 @@ class Shops:
             got = [x for x in pool.map(one, others) if x]
         if not got:
             raise wrong
-        return max(got, key=lambda x: x["serial"])
+        return max(got, key=lambda x: ([source.key, *later].index(x["key"]), x["serial"]))
 
     def authors(self) -> list[dict[str, Any]]:
         """在后台登记过的作者。used 是还有来源靠他，先去掉来源才能去掉他。"""
@@ -201,6 +252,8 @@ class Shops:
         elif name not in every:
             raise Refused(f"来源 {name} 不存在")
         elif do == "source-drop":
+            if name == self.built_in:
+                raise Refused(f"{every[name].called}是内置来源，只能停用")
             if name in self.written:
                 raise Refused(f"{every[name].called} 由服务器配置文件设置，只能停用；如需移除，请修改配置文件")
             told["added"] = [x for x in told["added"] if x["name"] != name]

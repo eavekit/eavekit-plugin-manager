@@ -72,7 +72,7 @@ class Manager(Plugin):
     title = "插件管理"
     tags = ("后台",)
     protocol = "0.1"
-    version = "0.9.2"
+    version = "0.9.3"
     project = "eavekit/eavekit-plugin-manager"
     essential = True
     needs = ("step_up",)

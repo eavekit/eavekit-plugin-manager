@@ -297,14 +297,26 @@ def _well_written(told: dict[str, Any]) -> None:
         raise Refused(f"{told['name']} {told['version']} 的依赖格式错误：{e}".splitlines()[0]) from e
 
 
-def read_index(source: Source, last_serial: int = 0, get: Callable[[str], bytes] = fetch) -> dict[str, Any]:
-    """签名不对、过期、比上次旧，都不认。"""
+def _signer(keys: Sequence[str], sign: bytes, body: bytes) -> str:
+    """是哪一把签的，都不是就抛错。"""
+    raw = base64.b64decode(sign)
+    for key in keys:
+        try:
+            Ed25519PublicKey.from_public_bytes(base64.b64decode(key)).verify(raw, body)
+            return key
+        except InvalidSignature:
+            pass
+    raise InvalidSignature
+
+
+def read_index(source: Source, last_serial: int = 0, get: Callable[[str], bytes] = fetch, later: Sequence[str] = ()) -> dict[str, Any]:
+    """签名不对、过期、比上次旧，都不认。later 是备用的公钥，返回的 key 是签这一份的那把。换了一把，序号重新算：泄露的那把可能签过很大的序号。"""
     try:
         body, sign = get(f"{source.url}/index.json"), get(f"{source.url}/index.sig")
     except OSError as e:
         raise Refused(str(e) if isinstance(e, Inside) else f"无法连接来源 {source.called}") from e
     try:
-        Ed25519PublicKey.from_public_bytes(base64.b64decode(source.key)).verify(base64.b64decode(sign), body)
+        key = _signer((source.key, *later), sign, body)
     except (InvalidSignature, ValueError) as e:
         raise Refused(f"来源 {source.called} 的清单签名无效，可能已被篡改") from e
     try:
@@ -321,9 +333,9 @@ def read_index(source: Source, last_serial: int = 0, get: Callable[[str], bytes]
         raise Refused(f"来源 {source.called} 的清单格式错误") from e
     if got["until"] < time.time():
         raise Refused(f"来源 {source.called} 的清单已过期")
-    if got["serial"] < last_serial:
+    if key == source.key and got["serial"] < last_serial:
         raise Refused(f"来源 {source.called} 的清单比上次获取的更旧")
-    return got
+    return {**got, "key": key}
 
 
 def fetch_bundle(source: Source, listed: dict[str, Any], name: str, version: str, get: Callable[[str], bytes] = fetch) -> bytes:
