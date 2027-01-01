@@ -12,7 +12,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from . import shelf
+from . import official, shelf
 from .boot import CORE
 from .bundle import Refused, Source, pack, publish, sign
 from .store import Store
@@ -87,8 +87,9 @@ def _parts(args, *, install: bool, serve: bool) -> None:
     if install:
         from .installer import Installer
 
-        told = tomllib.loads(args.config.read_text("utf-8"))
-        parts.append(Installer(args.site, root, [Source(**s) for s in told["source"]], prefer=told.get("prefer"), an_hour=told.get("an_hour", 30), lines=told.get("lines", "")))
+        told = tomllib.loads(args.config.read_text("utf-8")) if args.config else {}
+        parts.append(Installer(args.site, root, [Source(**s) for s in told.get("source", [])], prefer=told.get("prefer"), an_hour=told.get("an_hour", 30),
+                               lines=told.get("lines", ""), built_in=official.source() if told.get("official", True) else None))
     if serve:
         from .runner import Runner
 
@@ -133,7 +134,7 @@ def main() -> None:
         one = add(name, help, lambda args, i=install, s=serve: _parts(args, install=i, serve=s), data=("插件和清单放哪", True))
         one.add_argument("site", help="站点模块，见 site.py")
         if install:
-            one.add_argument("--config", type=Path, required=True, help="写着来源的 toml 文件")
+            one.add_argument("--config", type=Path, help="写着来源的 toml 文件，不写就只用内置的官方来源")
         if serve:
             one.add_argument("--host", default="127.0.0.1")
             one.add_argument("--port", type=int, default=8000)

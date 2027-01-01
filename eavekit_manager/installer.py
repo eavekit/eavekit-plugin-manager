@@ -46,12 +46,12 @@ STUCK = "服务无法停止，数据库未更改。请在服务器上处理"
 
 class Installer:
     def __init__(self, module: str, root: Path, sources: Sequence[Source], wait: float = 120, get: Callable[..., bytes] = fetch,
-                 prefer: Mapping[str, str] | None = None, an_hour: int = 30, lines: str = "") -> None:
+                 prefer: Mapping[str, str] | None = None, an_hour: int = 30, lines: str = "", built_in: Source | None = None) -> None:
         """prefer 是同一个项目几家来源都有时用哪一家：{项目名: 来源名}。an_hour 是一小时最多真的动手几次：
-        网页要是被攻破，反复装卸签过名的插件，也不能一直让服务停着、把备份塞满硬盘。lines 是线路清单的网址，不写就用自带的。"""
+        网页要是被攻破，反复装卸签过名的插件，也不能一直让服务停着、把备份塞满硬盘。lines 是线路清单的网址，不写就用自带的。built_in 是内置的官方来源。"""
         self.module, self.root, self.store, self.wait, self.get = module, root, Store(root), wait, get
-        self.shops = Shops(root, sources, lines=lines)
-        self.sources = self.shops.written  # 配置文件里的
+        self.shops = Shops(root, sources, lines=lines, built_in=built_in)
+        self.sources = self.shops.written  # 配置文件里的，和内置的
         self.site, self.prefer, self.an_hour = site(module), dict(prefer or {}), an_hour
         self._seen: dict[str, Any] = {}  # 现在这一代试装配出来的样子
         self._tried: tuple[int, dict[str, Any]] = (-1, {})  # 哪一代试过了、是什么样。试一次要起一个进程把插件全引用一遍，好几秒
@@ -100,8 +100,8 @@ class Installer:
             return self.shops.pasted()
         file = self.root / "serials.json"
         serials = read(file, {})
-        listed = self.shops.listing(source, serials.get(source.name, 0), self.get, until)
-        write(file, {**serials, source.name: listed["serial"]})
+        listed = self.shops.listing(source, serials.get(self.shops.counted(source.name), 0), self.get, until)
+        write(file, {**serials, self.shops.counted(source.name): listed["serial"]})  # 看的时候可能换了公钥，再问一次名字
         return listed
 
     def _offers(self) -> tuple[list[Item], dict[str, str]]:
@@ -111,15 +111,24 @@ class Installer:
             try:
                 self._listed[name] = self._index(source, until)
                 rows = self._listed[name]["plugins"]
+                key = self.shops.every()[name].key if name != LINK else ""  # 刚才可能换了公钥
                 for r in rows:
                     if name in self.sources or r["name"] not in CORE and r["project"] not in OURS:  # 框架和插件管理自己只认配置文件里的来源
-                        out.append(Item.of(r, name, source.called, r.get("by", "") if name == LINK else source.key))
+                        out.append(Item.of(r, name, source.called, r.get("by", "") if name == LINK else key))
             except Refused as e:
                 bad[name] = str(e)
             except Exception:
                 log.exception("看来源 %s 时出错", name)
                 bad[name] = f"来源 {source.called} 检查失败，原因见日志"
-        return out, bad
+        return self._ours_first(out), bad
+
+    def _ours_first(self, offers: list[Item]) -> list[Item]:
+        """配置文件里的来源和内置的都有同一个项目，用配置文件里的：以前就写好来源的站点，照旧。从内置的装的、prefer 指定了内置的除外。"""
+        if not (home := self.shops.built_in):
+            return offers
+        ours = {x.key for x in offers if x.source in self.sources and x.source != home}
+        now = self.store.generation()
+        return [x for x in offers if x.source != home or x.key not in ours or now.get(x.name, {}).get("source") == home or self.prefer.get(x.key) == home]
 
     def _other_hand(self, x: Item, now: Mapping[str, Mapping[str, Any]]) -> bool:
         """装着的是别人签的：链接和后台加的来源，换了作者就不算新版。配置文件里的来源换公钥，是站长在服务器上换的，照旧算。"""
