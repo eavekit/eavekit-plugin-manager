@@ -36,6 +36,7 @@ class Notes(Plugin):
     name = "{name}"
     title = "{title}"
     tags = {tags}
+    authors = {authors}
     protocol = "{protocol}"
     project = "eavekit/eavekit-plugin-{name}"
     depends = {depends}
@@ -89,13 +90,14 @@ export default ({ api }) => {
 
 
 def wheel(folder: Path, version: str, *, column="", steps="", start="pass", top="", protocol="0.1", requires=(),
-          depends=(), suggests=(), essential=False, name="notes", tags=(), notes="", extra=None) -> Path:
+          depends=(), suggests=(), essential=False, name="notes", tags=(), authors=(), notes="", extra=None) -> Path:
     file, info = folder / f"eavekit_{name}-{version}+eave-py3-none-any.whl", f"eavekit_{name}-{version}+eave.dist-info"
     needs = "".join(f"Requires-Dist: {r}\n" for r in requires)
     readme = f"# 便签\n\n## 升级记录\n\n### {version}\n\n{notes or f'第 {version} 版。'}\n"
     with zipfile.ZipFile(file, "w") as z:
         code = CODE.format(name=name, title=TITLES[name][0], version=version, column=column,
-                           tags=repr(tags), depends=tuple(depends), suggests=tuple(suggests), essential=essential, steps=steps, start=start, top=top, protocol=protocol)
+                           tags=repr(tags), authors=repr(authors),
+                           depends=tuple(depends), suggests=tuple(suggests), essential=essential, steps=steps, start=start, top=top, protocol=protocol)
         z.writestr(f"eavekit_{name}/__init__.py", code)
         if name == "notes":
             z.writestr("eavekit_notes/icon.svg", ICON)

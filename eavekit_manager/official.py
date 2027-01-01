@@ -8,6 +8,8 @@ from .bundle import Source
 NAME = "main"
 URL = "https://eavekit.github.io/awesome-eavekit"
 BACKUP = "https://raw.githubusercontent.com/eavekit/awesome-eavekit/site"  # 同样的文件，上面那个连不上时用，能走镜像
+# 官网上的镜像，也是同样的文件。是台小服务器，所以排在测速合格的 GitHub 线路后面。空的就不用
+MIRROR = "https://www.muyangplus.top/eavekit/source"
 # 先用第一把，后面的是备用。见过用后一把签的清单，前面的就再也不认，所以泄露了换成下一把就行。和那个仓库的 keys.txt 一样
 KEYS: tuple[str, ...] = (
     "NQACmCFswqs/693k/bsza4VSeweigIiZALZfBBNmcxo=",

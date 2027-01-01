@@ -3,6 +3,14 @@ import { definePlugin } from 'eavekit-web'
 
 export const managerPlugin = ({ blocks = [] } = {}) => definePlugin({ name: 'manager', protocol: '0.1', blocks })
 
+// 官网给出的来源信息：一段 JSON，里面是 name、url 和 key，或者整个 eavekit-plugin.json。认不出返回 null。只填进表单，加不加由人点
+export const readSource = text => {
+  try {
+    const got = JSON.parse(text), { name, url, key } = got.source ?? got
+    return /^[\p{L}\p{N}_.-]{1,40}$/u.test(name) && /^https:\/\/\S+$/.test(url) && /^[A-Za-z0-9+/]{43}=$/.test(key) ? { name, url, key } : null
+  } catch { return null }
+}
+
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 
 // host.api 见协议第 10 节。host.verify(做什么) 让人用通行密钥验证一次，成了返回真；后台要求重新验证（428）时调它
@@ -49,7 +57,7 @@ export const createManager = (host, { wait = sleep } = {}) => {
       // 安装的一方用镜像里自带的那份，可能比页面旧，只认得第一个
       return got.state === 'ready' && (got.more?.length ?? 0) < more.length ? { ...got, state: 'refused', why: '更新站点后才能批量安装，目前请逐个安装' } : got
     },
-    // 贴一个链接，也是先看单子。作者没登记过时 state 是 refused，author 里是他的公钥和指纹
+    // 贴一个链接，也是先看单子。作者没信任过时 state 是 refused，author 里是他自己写的用户名、公钥和指纹，plan 也一样
     link: async url => planned(await api.post('/manager/link', { url })),
     addSource: ({ name, url, key }) => change(`添加来源 ${name}`, '/manager/sources', { name, url, key }),
     turnSource: (name, on, title = name) => change(`${on ? '启用' : '停用'}来源 ${title}`, `/manager/sources/${encodeURIComponent(name)}/${on ? 'on' : 'off'}`),
@@ -88,7 +96,7 @@ export const newer = (a, b) => {
   return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]
 }
 export const updates = (installed, available) => installed.filter(p => p.here || p.core).flatMap(p => {
-  const mine = available.filter(a => a.name === p.name && (!p.source || a.source === p.source) && newer(a.version, p.version) > 0)
+  const mine = available.filter(a => a.trusted !== false && a.name === p.name && (!p.source || a.source === p.source) && newer(a.version, p.version) > 0)
   const to = mine.find(a => !a.problems.length && !a.versions.length)
   return to ? [{ ...to, from: p.version, skipped: mine.filter(a => newer(a.version, to.version) <= 0) }] : []
 })
@@ -98,7 +106,7 @@ export const search = (available, text, capabilities = {}) => {
   const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean)
   return available.filter(p => {
     const able = [...p.provides ?? [], ...p.needs ?? [], ...p.uses ?? []]
-    const all = [p.name, p.title, p.about, ...p.tags ?? [], p.project, ...able, ...able.map(c => capabilities[c] ?? '')].join(' ').toLowerCase()
+    const all = [p.name, p.title, p.about, ...p.tags ?? [], ...p.authors ?? [], p.project, ...able, ...able.map(c => capabilities[c] ?? '')].join(' ').toLowerCase()
     return words.every(w => all.includes(w))
   })
 }

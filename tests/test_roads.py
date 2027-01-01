@@ -9,7 +9,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from make import Shop
 from test_installer import Fake
-from test_shops import do, paste, public, seen
+from test_shops import do, join, paste, public, seen
 
 from eavekit_manager import lines
 from eavekit_manager.bundle import Inside, Refused, sign
@@ -244,7 +244,7 @@ def test_a_source_kept_on_github(it, web, far):
     for f in far.folder.iterdir():
         if f.is_file():
             web |= {f"https://a.example/{base}/{f.name}": b"<html>", f"https://b.example/{base}/{f.name}": f.read_bytes()}
-    assert do(it, "source-add", "远处", url=base, key=public(far.key))["state"] == "done"
+    assert join(it, "远处", public(far.key), base) is None
     assert ("远处", "notes") in seen(it)[0] and it.slip(source="远处")["state"] == "done"
     assert set(web.measured) >= {f"{base}/index.json", f"https://a.example/{base}/index.json"}
 
@@ -265,7 +265,7 @@ def versions(it):
 def test_an_old_list_from_a_mirror_hides_nothing(it, web, far):
     """镜像最快，给的是旧清单，签名是真的：直连有新的，要看到新的。"""
     spread(web, far, "direct", "a", "b")
-    assert do(it, "source-add", "远处", url=BASE, key=public(far.key))["state"] == "done" and versions(it) == {"0.1.0"}
+    assert join(it, "远处", public(far.key), BASE) is None and versions(it) == {"0.1.0"}
     far.put("0.2.0")
     spread(web, far, "direct")
     assert versions(it) == {"0.1.0", "0.2.0"}
@@ -278,7 +278,7 @@ def test_the_newest_list_among_mirrors(it, web, far, bad):
     """直连连不上，或者域名被解析到内网去了，都问镜像。"""
     spread(web, far, "a", "b")
     web |= {f"{BASE}/index.json": bad}
-    do(it, "source-add", "远处", url=BASE, key=public(far.key))
+    join(it, "远处", public(far.key), BASE)
     far.put("0.2.0")
     spread(web, far, "b")
     assert versions(it) == {"0.1.0", "0.2.0"}
@@ -290,7 +290,7 @@ def test_a_wrong_list_is_not_covered_up(it, web, far):
     """直连连得上，清单自己不对，不拿镜像的来顶。"""
     spread(web, far, "a", "b")
     web |= {f"{BASE}/index.json": b"{}", f"{BASE}/index.sig": b"x"}
-    do(it, "source-add", "远处", url=BASE, key=public(far.key))
+    join(it, "远处", public(far.key), BASE)
     assert "签名无效" in seen(it)[1]["远处"]["why"]
 
 
@@ -300,7 +300,7 @@ def test_a_wrong_picture_is_taken_from_the_next_line(it, web, far):
     name = f"{hashlib.sha256(picture).hexdigest()}.webp"
     spread(web, far, "direct", "a", "b")
     web[f"https://a.example/{BASE}/shots/{name}"] = b"<html>"
-    do(it, "source-add", "远处", url=BASE, key=public(far.key))
+    join(it, "远处", public(far.key), BASE)
     assert (it.root / "shots" / name).read_bytes() == picture
 
 

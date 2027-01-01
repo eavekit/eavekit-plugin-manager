@@ -19,18 +19,19 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from eavekit import icon, wants, written
 from packaging.version import Version
 
-from . import shots
+from . import official, shots
 from .boot import CORE, built_in, usable
 from .bundle import FRAMEWORK, NAME, VERSION, Refused, Source, about, fetch, fetch_bundle, fits, taken
+from .credit import credit, wrote
 from .runner import BOOT
-from .shops import CALLED, LINK, Shops, Stranger, is_key, mark
+from .shops import CALLED, LINK, Shops, Stranger, is_key
 from .site import site
 from .solve import SITE, Item, move_framework, solve, unused
 from .store import FRESH, MANY, Store, drop, read, read_slip, write
@@ -153,7 +154,7 @@ class Installer:
         mine = {n for n, x in now.items() if x["source"] == LINK}
         # 贴过没装的、换了作者的，不列出来
         offers = [x for x in offers if (x.source != LINK or x.name in mine) and not self._other_hand(x, now)]
-        rows, pictures = [], {}
+        rows, pictures, known = [], {}, self.shops.trusted()
         for source, name in sorted({(x.source, x.name) for x in offers}):
             mine = sorted((x for x in offers if (x.source, x.name) == (source, name)), key=lambda x: Version(x.version), reverse=True)
             for x in mine[:5]:
@@ -169,15 +170,56 @@ class Installer:
                 if x is mine[0]:  # 截图只放最新一版的
                     pictures |= dict.fromkeys(shots.listed(x.row), source)
                     shown["shots"] = shots.listed(x.row)
-                rows.append({**{k: x.row[k] for k in keep}, **shown, "source": source, "problems": hard, "versions": soft})
+                rows.append({**{k: x.row[k] for k in keep}, **shown, "source": source, "problems": hard, "versions": soft,
+                             **credit(x.row, self._kind(source, x.by)), "trusted": x.by in known})
         # 先把清单写出来，图慢慢取，取完再补上。drawing 是还有图在路上
-        told = {"at": time.time(), "bad": [*bad.values(), *late], "sources": self.shops.told(bad), "authors": self.shops.authors()}
+        told = {"at": time.time(), "bad": [*bad.values(), *late], "sources": self.shops.told(bad), "authors": self.shops.authors(),
+                "credits": self._credits(now, known)}
         for more in (True, False):
             have = {f.name for f in self._shots_home().iterdir()} if more else self._shots(pictures)
             if more and pictures.keys() <= have:
                 continue
             shown = [{**r, "shots": [x for x in r.get("shots", ()) if x in have]} for r in rows]
             write(self.root / "available.json", {**told, "plugins": shown, "drawing": more})
+
+    def _kind(self, source: str, by: str) -> str:
+        """见 credit.py。官方不官方只看是谁签的，叫什么名字、写了什么都不算。"""
+        return "official" if by in official.KEYS else "site" if source == SITE or source in self.sources else "other"
+
+    def _official(self) -> dict[str, dict[str, Any]]:
+        """官方清单里每个插件的一行，作者和项目每版都一样。"""
+        every = self.shops.every()
+        return {r["name"]: r for n, got in self._listed.items() if n in every and every[n].key in official.KEYS for r in got["plugins"]}
+
+    def _credits(self, now: Mapping[str, Mapping[str, Any]], known: Collection[str]) -> dict[str, dict[str, Any]]:
+        """装着的每个插件是谁写的。官方签的看官方清单，这次没看成就用上次记的；别的看它自己的代码。
+
+        站点自带的和配置文件里的来源，是站长自己放上去的：官方清单里有同一个项目，就用清单里的作者。stranger 是作者已经不受信任。"""
+        listed, out = self._official(), {}
+        try:
+            was = read(self.root / "available.json", {}).get("credits", {})
+        except ValueError:
+            was = {}
+        for p in [*self._seen["plugins"], {"name": "eavekit", "project": FRAMEWORK}]:
+            n, x = p["name"], now.get(p["name"], {})
+            source, by = x.get("source", SITE), x.get("by", "")
+            kind, row = self._kind(source, by), listed.get(n, {})
+            if kind != "other" and row.get("project", "") == p.get("project"):
+                out[n] = {**credit(row, kind), "listed": True}
+            elif kind == "official" and was.get(n, {}).get("kind") == kind:
+                out[n] = was[n]
+            else:
+                out[n] = {**credit({**p, "authors": self._wrote(n, x) if x else []}, kind), "listed": False}
+            out[n]["stranger"] = bool(by) and source not in self.sources and by not in known
+        return out
+
+    def _wrote(self, name: str, which: Mapping[str, Any]) -> list[str]:
+        """装着的插件自己写的作者。"""
+        try:
+            module, _, kind = self.store.about(name, which)["module"].partition(":")
+            return wrote((self.store.home(name, which) / "py" / module / "__init__.py").read_text("utf-8"), kind)
+        except (OSError, KeyError, ValueError):
+            return []
 
     def _shots_home(self) -> Path:
         (home := self.root / "shots").mkdir(exist_ok=True)
@@ -246,6 +288,8 @@ class Installer:
         target = next((x for x in offers if (x.name, x.version, x.source) == (name, one["version"], one["source"])), None)
         if target is None:
             raise Refused(f"来源 {self.shops.called(one['source'])}中没有 {name} {one['version']}" + (f"（{'；'.join(bad.values())}）" if bad else ""))
+        if target.by not in self.shops.trusted():
+            raise Stranger(f"{target.called} {target.version}", target.by, target.row, target.shop)
         if self._other_hand(target, now):
             raise Refused(f"已安装的 {target.called} 使用其他作者的签名，如需更换请先卸载")
         there = next((x for x in have if x.name == name), None)
@@ -271,7 +315,8 @@ class Installer:
         for x in (target, *more):
             if lack := [away[w.project] for w in map(wants.parse, x.depends) if w.project in away]:
                 raise Refused(f"{x.called} 依赖内置插件 {'、'.join(lack)}，它已卸载，请先重新安装")
-        offers = [x for x in offers if not self._other_hand(x, now)]
+        known = self.shops.trusted()  # 顺带装上的、一起更新的，也只能是认识的人签的
+        offers = [x for x in offers if x.by in known and not self._other_hand(x, now)]
         # 贴过没装的，不会被别的插件顺带装上
         offers = [x for x in offers if x.source != LINK or x in (target, *more) or now.get(x.name, {}).get("source") == LINK]
         hard, soft = self._problems(target)
@@ -300,7 +345,8 @@ class Installer:
         out["stops"] = [{"name": n, "title": old[n].called, "why": why, "because": because} for n, (why, because) in plan.stops.items()]
         opens = [{"name": n, "title": old[n].called} for n in _asleep(plan, have, ask.get("off", got["off"]), got["replace"])]
         # 先打开哪些不算进指纹：确认以后后台就把它们打开了，再算一遍自然没有了
-        return {**out, "opens": opens, "digest": hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()}
+        credits = {x.name: credit(x.row, self._kind(x.source, x.by)) for x, _ in plan.items}
+        return {**out, "opens": opens, "credits": credits, "digest": hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()}
 
     def plan(self, ask: Mapping[str, Any]) -> None:
         what, more = {k: ask[k] for k in ("id", "name", "version", "source", "force", "more")}, {}
@@ -313,7 +359,7 @@ class Installer:
                 more = {"by": self.shops.who(got["by"]), "able": {k: got.get(k, []) for k in ("provides", "needs", "uses")}}
             out = {**self._group({**ask, **what}), **more, "state": "ready"}
         except Stranger as e:
-            out = {"state": "refused", "why": str(e), "author": {"key": e.key, "mark": mark(e.key)}}
+            out = {"state": "refused", "why": str(e), "author": e.author}
         except (Refused, OSError, subprocess.TimeoutExpired) as e:
             out = {"state": "refused", "why": str(e)}
         except Exception as e:

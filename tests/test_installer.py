@@ -329,7 +329,7 @@ def test_broken_downloads_are_reasons_not_crashes(it, monkeypatch):
         fetch("https://example.com")
     assert "无法连接来源" in it.look()["why"]
     it.refresh()
-    assert read(it.root / "available.json")["bad"] == ["无法连接来源 官方来源"]
+    assert read(it.root / "available.json")["bad"] == ["无法连接来源 main"]
 
 
 def test_anything_unexpected_is_told(it, monkeypatch):

@@ -74,6 +74,11 @@ def do(it, what, name, **more):
     return it.store.told()
 
 
+def join(it, name, key, url=FAR):
+    """加来源，再信任它的作者。"""
+    assert do(it, "source-add", name, url=url, key=key)["state"] == do(it, "author-add", name, key=key)["state"] == "done"
+
+
 def paste(it, url):
     write(it.store.wish, {"id": secrets.token_hex(8), "at": int(time.time()), "do": "link", "url": url})
     it.step()
@@ -102,7 +107,69 @@ def test_add_a_source_then_install_from_it(it, far):
     plugins, sources = seen(it)
     assert ("远处", "notes") in plugins and sources["远处"]["state"] == "ok" and sources["远处"]["at"] and not sources["远处"]["written"]
     assert sources["main"]["written"] and sources["main"]["url"] == ""  # 服务器上的路径不给页面
+    got = it.look(source="远处")  # 加了来源不等于信任作者，头一次装时才问
+    assert got["state"] == "refused" and got["author"]["key"] == key and got["author"]["mark"] == mark(key) and got["author"]["source"] == "远处"
+    assert it.slip(source="远处")["state"] == "refused" and "notes" not in it.store.generation() and not sources["远处"]["trusted"]
+    assert do(it, "author-add", "某人", key=key)["state"] == "done"
     assert it.slip(source="远处")["state"] == "done" and it.store.generation()["notes"]["source"] == "远处"
+
+
+def test_what_was_trusted_before_stays_trusted(it, far):
+    """以前加来源时一并信任了的，照旧。"""
+    write(it.root / "sources.json", {"added": [{"name": "远处", "url": FAR, "key": public(far.key)}], "off": [], "authors": {public(far.key): "远处"}})
+    it.refresh()
+    assert seen(it)[1]["远处"]["trusted"] and it.slip(source="远处")["state"] == "done"
+
+
+def test_trust_follows_the_key(it, far, web, tmp_path):
+    join(it, "远处", public(far.key))
+    far.put("0.1.0", name="books")
+    web |= {f"{FAR}/{f.name}": f.read_bytes() for f in far.folder.iterdir() if f.is_file()}
+    it.refresh()
+    assert it.slip(name="books", source="远处")["state"] == "done"  # 同一个作者的，不再问
+    other = Shop(tmp_path / "other")
+    other.put("0.1.0")
+    web |= {f"https://b.example/{f.name}": f.read_bytes() for f in other.folder.iterdir() if f.is_file()}
+    do(it, "source-add", "另一处", url="https://b.example", key=public(other.key))
+    assert "author" in it.look(source="另一处")  # 用户名随便写，公钥不一样就要重新信任
+
+
+def test_taking_trust_back(it, far, web):
+    key = public(far.key)
+    join(it, "远处", key)
+    it.slip(source="远处")
+    assert do(it, "author-drop", mark(key), key=mark(key))["state"] == "done"
+    far.put("0.2.0")
+    web |= {f"{FAR}/{f.name}": f.read_bytes() for f in far.folder.iterdir() if f.is_file()}
+    it.refresh()
+    got = read(it.root / "available.json")
+    assert "notes" in it.store.generation() and got["credits"]["notes"]["stranger"]  # 装着的照常运行，页面提示
+    assert {p["trusted"] for p in got["plugins"] if p["source"] == "远处"} == {False}
+    assert "author" in it.look(source="远处", version="0.2.0")
+    do(it, "author-add", "某人", key=key)
+    assert not read(it.root / "available.json")["credits"]["notes"]["stranger"] and it.slip(source="远处", version="0.2.0")["state"] == "done"
+
+
+def test_trust_taken_back_after_the_plan(it, far):
+    join(it, "远处", public(far.key))
+    digest = it.look(source="远处")["digest"]
+    do(it, "author-drop", mark(public(far.key)), key=mark(public(far.key)))
+    assert "尚未受信任" in it.slip(source="远处", digest=digest)["why"] and "notes" not in it.store.generation()
+
+
+def test_a_stranger_is_not_pulled_in(it, far, web, shop):
+    """要装的依赖只有没信任过的作者有：不能顺带装上。"""
+    shop.put("0.1.0", name="books", depends=("eavekit/eavekit-plugin-notes",))
+    do(it, "source-add", "远处", url=FAR, key=public(far.key))
+    got = it.look(name="books")
+    assert got["state"] == "refused" and "author" not in got
+    do(it, "author-add", "某人", key=public(far.key))
+    assert [x["name"] for x in it.look(name="books")["items"]] == ["notes", "books"]
+
+
+@pytest.mark.parametrize("what", ["source-add", "author-add"])
+def test_nobody_can_be_called_official(it, far, what):
+    assert "不能使用" in do(it, what, "官方来源", url=FAR, key=public(far.key))["why"]
 
 
 def test_a_source_signed_by_someone_else(it):
@@ -112,14 +179,13 @@ def test_a_source_signed_by_someone_else(it):
 
 
 def test_turn_off_and_drop(it, far):
-    do(it, "source-add", "远处", url=FAR, key=public(far.key))
+    join(it, "远处", public(far.key))
     it.slip(source="远处")
     do(it, "source-off", "远处")
     plugins, sources = seen(it)
     assert ("远处", "notes") not in plugins and sources["远处"]["state"] == "off" and "notes" in it.store.generation()
     do(it, "source-on", "远处")
     assert ("远处", "notes") in seen(it)[0]
-    assert "先移除" in do(it, "author-drop", mark(public(far.key)), key=mark(public(far.key)))["why"]
     do(it, "source-drop", "远处")
     assert "远处" not in read(it.root / "serials.json")
     assert "远处" not in seen(it)[1] and do(it, "author-drop", mark(public(far.key)), key=mark(public(far.key)))["state"] == "done"
@@ -175,10 +241,10 @@ def test_the_framework_only_comes_from_written_sources(it, far, web):
 
 
 def test_names_for_people(tmp_path, shop, it, far):
-    assert seen(it)[1]["main"]["title"] == "官方来源" and "官方来源 由服务器" in do(it, "source-drop", "main")["why"]
+    assert seen(it)[1]["main"]["title"] == "main" and "main 由服务器" in do(it, "source-drop", "main")["why"]
     named = Shops(tmp_path / "b", [Source("main", shop.source.url, shop.source.key, "自家的")])
     assert named.called("main") == "自家的" and named.called("没了的") == "没了的"
-    do(it, "source-add", "远处", url=FAR, key=public(far.key))
+    join(it, "远处", public(far.key))
     assert it.slip(source="远处")["state"] == "done" and seen(it)[1]["远处"]["title"] == "远处"
 
 
@@ -188,7 +254,7 @@ def test_names_for_people(tmp_path, shop, it, far):
 def test_paste_from_someone_new(it, far, web):
     put(web, far)
     got = paste(it, "https://github.com/someone/notes")
-    assert got["state"] == "refused" and got["author"] == {"key": public(far.key), "mark": mark(public(far.key))} and not (it.root / "links").exists()
+    assert got["state"] == "refused" and (got["author"]["key"], got["author"]["mark"]) == (public(far.key), mark(public(far.key))) and not (it.root / "links").exists()
     assert do(it, "author-add", "某人", key=public(far.key))["state"] == "done"
     got = paste(it, "https://github.com/someone/notes/releases/tag/v1")
     assert got["state"] == "ready" and (got["name"], got["source"]) == ("notes", LINK)
@@ -268,13 +334,13 @@ def test_another_author_cannot_take_over_by_link(it, far, web):
 
 def test_a_source_with_the_same_name_by_someone_else(it, far, web, tmp_path):
     """移除来源，再用同一个名字加别人的，老插件不会当成有新版。"""
-    do(it, "source-add", "远处", url=FAR, key=public(far.key))
+    join(it, "远处", public(far.key))
     it.slip(source="远处")
     do(it, "source-drop", "远处")
     other = Shop(tmp_path / "other")
     other.put("0.2.0")
     web |= {f"{FAR}/{f.name}": f.read_bytes() for f in other.folder.iterdir() if f.is_file()}
-    do(it, "source-add", "远处", url=FAR, key=public(other.key))
+    join(it, "远处", public(other.key))
     assert ("远处", "notes") not in seen(it)[0] and "其他作者的签名" in it.look(source="远处", version="0.2.0")["why"]
     it.slip(do="remove")
     assert it.slip(source="远处", version="0.2.0")["state"] == "done"
