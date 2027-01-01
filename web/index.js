@@ -101,14 +101,27 @@ export const updates = (installed, available) => installed.filter(p => p.here ||
   return to ? [{ ...to, from: p.version, skipped: mine.filter(a => newer(a.version, to.version) <= 0) }] : []
 })
 
-// 按名字、简介、标签和能力找。能力用协议里的英文名和给人看的说法都行，几个词用空格隔开，都要有
-export const search = (available, text, capabilities = {}) => {
-  const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean)
+// 不分大小写和全角半角
+const plain = text => text.normalize('NFKC').toLowerCase()
+
+// 按名字、简介、标签、作者、能力和关键词找，不管页面是哪种语言，每种语言的都找。能力用协议里的英文名和给人看的说法都行，几个词用空格隔开，都要有
+// tags 是标签表，{标签: {语言: 名称}}
+export const search = (available, text, capabilities = {}, tags = {}) => {
+  const words = plain(text).trim().split(/\s+/).filter(Boolean)
   return available.filter(p => {
     const able = [...p.provides ?? [], ...p.needs ?? [], ...p.uses ?? []]
-    const all = [p.name, p.title, p.about, ...p.tags ?? [], ...p.authors ?? [], p.project, ...able, ...able.map(c => capabilities[c] ?? '')].join(' ').toLowerCase()
+    const other = Object.values(p.i18n ?? {}).flatMap(x => [x.title ?? '', x.about ?? '', ...x.keywords ?? []])
+    const marks = (p.tags ?? []).flatMap(t => [t, ...Object.values(tags[t] ?? {})])
+    const all = plain([p.name, p.title, p.about, ...marks, ...other, ...p.authors ?? [], p.project, ...able, ...able.map(c => capabilities[c] ?? '')].join(' '))
     return words.every(w => all.includes(w))
   })
+}
+
+// 出现过的标签，照标签表的顺序排，表里没有的排在后面
+export const marks = (list, tags = {}) => {
+  const all = [...new Set(list.flatMap(p => p.tags ?? []))], known = Object.keys(tags)
+  const rank = t => known.includes(t) ? known.indexOf(t) : known.length
+  return all.sort((a, b) => rank(a) - rank(b))
 }
 
 // 装着的怎么排：自己装的在前，站点清单里带的其次，离不开的最后

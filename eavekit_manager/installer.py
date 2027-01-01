@@ -29,7 +29,7 @@ from packaging.version import Version
 from . import official, shots
 from .boot import CORE, built_in, usable
 from .bundle import FRAMEWORK, NAME, VERSION, Refused, Source, about, fetch, fetch_bundle, fits, taken
-from .credit import credit, wrote
+from .credit import credit, tag_names, tongues, wrote
 from .runner import BOOT
 from .shops import CALLED, LINK, Shops, Stranger, is_key
 from .site import site
@@ -165,8 +165,8 @@ class Installer:
                 if ours and not ours.allows(self._seen["framework"]) and not any(ours.allows(y.version) for y in offers if y.key == FRAMEWORK and usable(y.name, y.version)):
                     soft.append(f"需要框架 {str(ours).removeprefix(FRAMEWORK).strip()}，当前为 {self._seen['framework']}")
                 keep = ("name", "version", "title", "about", "notes", "project", "essential", "depends", "suggests", "needs", "uses", "provides")
-                mark, drawn = x.row.get("tags", ()), x.row.get("icon", "")  # 以前的来源没有这两项
-                shown = {"tags": [] if written.bad_tags(mark) else list(mark), "icon": icon.clean(drawn) if isinstance(drawn, str) else ""}
+                drawn = x.row.get("icon", "")  # 以前的来源没有标签和图标
+                shown = {"tags": self._tags(x.row), "i18n": tongues(x.row.get("i18n")), "icon": icon.clean(drawn) if isinstance(drawn, str) else ""}
                 if x is mine[0]:  # 截图只放最新一版的
                     pictures |= dict.fromkeys(shots.listed(x.row), source)
                     shown["shots"] = shots.listed(x.row)
@@ -174,7 +174,7 @@ class Installer:
                              **credit(x.row, self._kind(source, x.by)), "trusted": x.by in known})
         # 先把清单写出来，图慢慢取，取完再补上。drawing 是还有图在路上
         told = {"at": time.time(), "bad": [*bad.values(), *late], "sources": self.shops.told(bad), "authors": self.shops.authors(),
-                "credits": self._credits(now, known)}
+                "credits": self._credits(now, known), "tag_names": self._tag_names()}
         for more in (True, False):
             have = {f.name for f in self._shots_home().iterdir()} if more else self._shots(pictures)
             if more and pictures.keys() <= have:
@@ -186,6 +186,24 @@ class Installer:
         """见 credit.py。官方不官方只看是谁签的，叫什么名字、写了什么都不算。"""
         return "official" if by in official.KEYS else "site" if source == SITE or source in self.sources else "other"
 
+    @staticmethod
+    def _tags(row: Mapping[str, Any]) -> list[str]:
+        mark = row.get("tags", ())
+        return [] if written.bad_tags(mark) else list(mark)
+
+    def _was(self, what: str) -> dict[str, Any]:
+        """上次写给后台看的，这次没看成官方清单时用。"""
+        try:
+            return read(self.root / "available.json", {}).get(what, {})
+        except ValueError:
+            return {}
+
+    def _tag_names(self) -> dict[str, dict[str, str]]:
+        """功能标签的顺序和其他语言的名称，只认官方清单里的。"""
+        every = self.shops.every()
+        got = next((tag_names(x.get("tag_names")) for n, x in self._listed.items() if n in every and every[n].key in official.KEYS), None)
+        return self._was("tag_names") if got is None else got
+
     def _official(self) -> dict[str, dict[str, Any]]:
         """官方清单里每个插件的一行，作者和项目每版都一样。"""
         every = self.shops.every()
@@ -194,18 +212,14 @@ class Installer:
     def _credits(self, now: Mapping[str, Mapping[str, Any]], known: Collection[str]) -> dict[str, dict[str, Any]]:
         """装着的每个插件是谁写的。官方签的看官方清单，这次没看成就用上次记的；别的看它自己的代码。
 
-        站点自带的和配置文件里的来源，是站长自己放上去的：官方清单里有同一个项目，就用清单里的作者。stranger 是作者已经不受信任。"""
-        listed, out = self._official(), {}
-        try:
-            was = read(self.root / "available.json", {}).get("credits", {})
-        except ValueError:
-            was = {}
+        站点自带的和配置文件里的来源，是站长自己放上去的：官方清单里有同一个项目，就用清单里的作者、标签和其他语言，和市场里一样。stranger 是作者已经不受信任。"""
+        listed, was, out = self._official(), self._was("credits"), {}
         for p in [*self._seen["plugins"], {"name": "eavekit", "project": FRAMEWORK}]:
             n, x = p["name"], now.get(p["name"], {})
             source, by = x.get("source", SITE), x.get("by", "")
             kind, row = self._kind(source, by), listed.get(n, {})
             if kind != "other" and row.get("project", "") == p.get("project"):
-                out[n] = {**credit(row, kind), "listed": True}
+                out[n] = {**credit(row, kind), "listed": True, "tags": self._tags(row), "i18n": tongues(row.get("i18n"))}
             elif kind == "official" and was.get(n, {}).get("kind") == kind:
                 out[n] = was[n]
             else:

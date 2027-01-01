@@ -5,7 +5,7 @@ import { test } from 'node:test'
 // 检查时不装 eavekit-web，给最小的替身。认不认得由框架那边拿真的再查一遍
 const stub = 'data:text/javascript,' + encodeURIComponent('export const definePlugin = x => x')
 register('data:text/javascript,' + encodeURIComponent(`export const resolve = (name, at, next) => name === 'eavekit-web' ? { url: ${JSON.stringify(stub)}, shortCircuit: true } : next(name, at)`))
-const { createManager, loadPlugins, managerPlugin, newer, ordered, paged, readSource, search, updates } = await import('./index.js')
+const { createManager, loadPlugins, managerPlugin, marks, newer, ordered, paged, readSource, search, updates } = await import('./index.js')
 
 test('认得官网给的来源信息，别的不认', () => {
   const key = 'A'.repeat(43) + '=', one = { name: 'someone', url: 'https://a.example/x', key }
@@ -87,6 +87,17 @@ test('能按能力找，中文说法也认', () => {
   const list = [p('mail', { provides: ['mail'], needs: ['vault'] }), p('comments', { about: '网站上的评论', uses: ['mail'] }), p('clock', { tags: ['小工具'] })]
   const find = text => search(list, text, { mail: '寄邮件', vault: '加密存放' }).map(x => x.name)
   assert.deepEqual([find('寄邮件'), find('评论 寄邮件'), find('VAULT'), find('  '), find('没有'), find('小工具')], [['mail', 'comments'], ['comments'], ['mail'], ['mail', 'comments', 'clock'], [], ['clock']])
+})
+test('中文、英文、代号、作者和标签都能找，不分大小写和全角', () => {
+  const list = [
+    { name: 'drive', title: '网盘', about: '文件夹和上传', tags: ['文件'], authors: ['muyangplus'], i18n: { 'zh-CN': { keywords: ['云盘'] }, en: { title: 'Drive', about: 'File storage', keywords: ['cloud'] } } },
+    { name: 'notes', title: '便签', about: '记录', tags: ['工具'], authors: ['someone'], i18n: { en: {} } }, { name: 'own', title: '自用', about: '' }]
+  const tags = { 文件: { en: 'Files' }, 工具: { en: 'Tools' } }
+  for (const x of ['网盘', '云盘', '文件', 'drive', 'DRIVE', 'ｄｒｉｖｅ', 'file', 'Files', 'cloud', 'muyangplus', 'file　云盘']) assert.deepEqual(search(list, x, {}, tags).map(p => p.name), ['drive'], x)
+  assert.deepEqual([search(list, 'tools', {}, tags), search(list, 'file notes', {}, tags)].map(x => x.length), [1, 0])
+})
+test('标签照标签表的顺序，没有的排后面', () => {
+  assert.deepEqual(marks([{ tags: ['自定', '工具'] }, { tags: ['文件'] }, {}], { 文件: {}, 工具: {} }), ['文件', '工具', '自定'])
 })
 test('自己装的排前面，离不开的排最后', () => {
   const names = ordered([{ name: '登录', fixed: true }, { name: '评论' }, { name: '便签', here: true }, { name: '框架', core: true }, { name: '写作' }]).map(p => p.name)

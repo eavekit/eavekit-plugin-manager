@@ -1,6 +1,6 @@
 // 现成的管理页，颜色跟着站点的变量走，见 page.css。站点可以不用它，自己照 index.js 写。
 import { h, nextTick, reactive, watch } from 'vue'
-import { createManager, newer, ordered, paged, readSource, search, updates } from './index.js'
+import { createManager, marks, newer, ordered, paged, readSource, search, updates } from './index.js'
 import { inZone, page, stamp } from './parts.js'
 
 export const createPage = (host, options = {}) => {
@@ -9,7 +9,7 @@ export const createPage = (host, options = {}) => {
   const verify = host.verify && (async what => { s.away = true; try { return await host.verify(what) } finally { s.away = false } })
   const manager = createManager({ api: host.api, verify }, options)
   const may = host.can?.('manager:install') ?? true
-  const s = reactive({ away: false, spent: 0, picked: {}, tab: 'here', plugins: [], gone: [], purge: false, can: false, list: [], bad: [], names: {}, at: 0, busy: '', ask: null, find: '', tag: '', page: 1, also: true, turning: '', failed: null, sources: [], authors: [], from: '', url: '', called: '', open: '', back: 0, lost: {}, credits: {}, given: '', github: null, line: '', shop: { name: '', url: '', key: '' } })
+  const s = reactive({ away: false, spent: 0, picked: {}, tab: 'here', plugins: [], gone: [], purge: false, can: false, list: [], bad: [], names: {}, at: 0, busy: '', ask: null, find: '', tag: '', page: 1, also: true, turning: '', failed: null, sources: [], authors: [], from: '', url: '', called: '', open: '', back: 0, lost: {}, credits: {}, tags: {}, given: '', github: null, line: '', shop: { name: '', url: '', key: '' } })
   // 提示和报错由外框显示。换了页面再回来，外框是新的
   let frame
   const say = (text, wrong = false) => Object.assign(frame.s, { said: wrong ? '' : text, wrong: wrong ? text : '' })
@@ -26,7 +26,9 @@ export const createPage = (host, options = {}) => {
     const gone = here.gone ?? []
     // 卸掉的内置插件也排在市场里，来源是空的。来源里要是也有它，只留内置的
     const own = gone.map(p => ({ notes: '', suggests: [], ...p, source: '', problems: [], versions: [], own: true }))
-    Object.assign(s, { plugins: here.plugins, gone, can: here.can_install, list: [...own, ...there.plugins.filter(p => !gone.some(x => x.name === p.name))], bad: there.bad, sources: there.sources ?? [], authors: there.authors ?? [], credits: there.credits ?? {}, github: there.github, at: there.at, drawing: !!there.drawing, names: there.capabilities })
+    // 装着的，官方清单里有的，标签、作者和其他语言都照清单，和市场里一样
+    const told = p => { const c = there.credits?.[p.name]; return c ? { ...p, authors: c.authors, ...c.tags && { tags: c.tags, i18n: c.i18n } } : p }
+    Object.assign(s, { plugins: here.plugins.map(told), gone, can: here.can_install, list: [...own, ...there.plugins.filter(p => !gone.some(x => x.name === p.name))], bad: there.bad, sources: there.sources ?? [], authors: there.authors ?? [], credits: there.credits ?? {}, tags: there.tag_names ?? {}, github: there.github, at: there.at, drawing: !!there.drawing, names: there.capabilities })
     if (s.drawing && !watching) pictures()
   }
   const run = async (busy, what) => {
@@ -148,7 +150,7 @@ export const createPage = (host, options = {}) => {
   const kept = list => s.tag ? list.filter(p => p.tags?.includes(s.tag)) : list
   // 只看带某个标签的，再点一下放开
   const pick = list => {
-    const all = [...new Set(list.flatMap(p => p.tags ?? []))]
+    const all = marks(list, s.tags)
     return all.length > 1 && h('div', { class: 'eave-tags', role: 'group', 'aria-label': '按标签筛选' }, all.map(t => button(t, () => { s.tag = s.tag === t ? '' : t; s.page = 1 }, { key: t, 'aria-pressed': s.tag === t, disabled: false })))
   }
   // 不能停的也画开关，灰着，旁边写为什么。旧版后台不说 along，有插件依赖的照旧不给停
@@ -363,11 +365,11 @@ export const createPage = (host, options = {}) => {
     const seen = every.filter(p => key(p) === s.open)
     if (seen.length) return [detail(seen)]
     const chosen = Object.values(s.picked)
-    const found = kept(search(every, s.find, s.names)), cards = [...new Set(found.map(key))].map(k => best(found.filter(p => key(p) === k)))
+    const found = kept(search(every, s.find, s.names, s.tags)), cards = [...new Set(found.map(key))].map(k => best(found.filter(p => key(p) === k)))
     cards.sort((a, b) => !!s.plugins.find(x => x.name === a.name) - !!s.plugins.find(x => x.name === b.name))
     const only = (text, name) => button(text, () => { Object.assign(s, { from: name, tag: '', page: 1, ask: null }) }, { key: name, 'aria-pressed': (one?.name ?? '') === name, disabled: false })
     return [
-      find('名称、简介、标签或能力，例如“发送邮件”'),
+      find('名称、作者、标签或能力，中英文均可'),
       live.length > 1 && h('div', { class: 'eave-tags', role: 'group', 'aria-label': '来源' }, [only('全部来源', ''), ...live.map(x => only(from(x.name), x.name))]),
       one && h('p', { class: ['eave-state', { 'eave-bad': one.state === 'bad' }] }, state(one)),
       pick(every),
@@ -379,9 +381,9 @@ export const createPage = (host, options = {}) => {
     ]
   }
   const here = () => {
-    const found = kept(search(ordered(s.plugins), s.find))
+    const found = kept(search(ordered(s.plugins), s.find, s.names, s.tags))
     if (!s.plugins.length) return [h('p', { class: 'none' }, '暂无插件')]
-    return [find('名称、简介或标签'), pick(s.plugins), found.length ? pages(found, row) : h('p', { class: 'none' }, '未找到匹配的插件')]
+    return [find('名称、作者或标签，中英文均可'), pick(s.plugins), found.length ? pages(found, row) : h('p', { class: 'none' }, '未找到匹配的插件')]
   }
   // GitHub 那一行：贴链接装的从那里下，能选走哪条线路
   const speed = n => n == null ? '' : n < 1 ? '连接失败' : n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB/s` : `${(n / 1048576).toFixed(1)} MB/s`

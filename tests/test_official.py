@@ -261,11 +261,11 @@ def test_no_mirror_when_it_is_empty(tmp_path, spare, net, monkeypatch):
 # ---------------------------------------------------------------- 谁写的
 
 
-def told(shop, **more):
+def told(shop, top=None, /, **more):
     """官方的清单在签名以前补上作者，和 awesome-eavekit 一样。"""
     file = shop.folder / "index.json"
     got = json.loads(file.read_bytes())
-    body = json.dumps({**got, "plugins": [r | more for r in got["plugins"]]}).encode()
+    body = json.dumps({**got, **(top or {}), "plugins": [r | more for r in got["plugins"]]}).encode()
     file.write_bytes(body)
     (shop.folder / "index.sig").write_bytes(base64.b64encode(shop.key.sign(body)))
 
@@ -279,10 +279,39 @@ def test_authors_come_from_the_official_list(tmp_path, spare, net):
     want = {"authors": ["muyangplus", "other"], "repository": "https://github.com/eavekit/eavekit-plugin-mail", "kind": "official"}
     assert {k: row[k] for k in want} == want and row["trusted"] is True and it.look(name="mail")["credits"]["mail"] == want
     it.slip(name="mail")
-    assert read(it.root / "available.json")["credits"]["mail"] == {**want, "listed": True, "stranger": False}
+    assert read(it.root / "available.json")["credits"]["mail"] == {**want, "listed": True, "stranger": False, "tags": [], "i18n": {}}
     net.clear()  # 来源看不成了，还记得
     it.refresh()
     assert read(it.root / "available.json")["credits"]["mail"]["authors"] == want["authors"]
+
+
+def test_tags_and_other_languages_come_from_the_official_list(tmp_path, spare, net):
+    """装着的也照清单。写得不对的那一项不要，来源看不成了还记得。"""
+    spare.put("0.1.0", name="mail")
+    i18n = {"zh-CN": {"keywords": ["邮箱"]}, "en": {"title": "Mail", "about": "Sends email", "keywords": ["smtp", 1, "x" * 41]}, "EN": {"title": "x"}, "ja": "x"}
+    told(spare, {"tag_names": {"通知": {"en": "Notifications", "坏": "x"}, "坏": 1}}, tags=["通知"], i18n=i18n)
+    up(net, spare)
+    it = start(tmp_path, net)
+    want = {"zh-CN": {"keywords": ["邮箱"]}, "en": {"title": "Mail", "about": "Sends email", "keywords": ["smtp"]}}
+    row = next(p for p in read(it.root / "available.json")["plugins"] if p["name"] == "mail")
+    assert (row["tags"], row["i18n"]) == (["通知"], want)
+    it.slip(name="mail")
+    for _ in range(2):
+        got = read(it.root / "available.json")
+        assert (got["credits"]["mail"]["tags"], got["credits"]["mail"]["i18n"], got["tag_names"]) == (["通知"], want, {"通知": {"en": "Notifications"}})
+        net.clear()
+        it.refresh()
+
+
+def test_only_the_official_list_names_tags(tmp_path, spare, net):
+    up(net, spare)
+    far = Shop(tmp_path / "far")
+    far.put("0.1.0", name="mail")
+    told(far, {"tag_names": {"官方": {"en": "Official"}}})
+    up(net, far, FAR)
+    it = start(tmp_path, net)
+    join(it, "远处", public(far.key))
+    assert read(it.root / "available.json")["tag_names"] == {}
 
 
 def test_others_cannot_pass_as_official(tmp_path, spare, net):

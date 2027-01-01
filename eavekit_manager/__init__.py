@@ -72,7 +72,7 @@ class Manager(Plugin):
     title = "插件管理"
     tags = ("后台",)
     protocol = "0.1"
-    version = "0.9.4"
+    version = "0.9.5"
     project = "eavekit/eavekit-plugin-manager"
     essential = True
     needs = ("step_up",)
@@ -210,7 +210,7 @@ class Manager(Plugin):
         @api.get("/available")
         def available(me=use):
             """各个来源里有什么、能不能装，各种能力的说法，和 GitHub 走哪条线路。安装的一方定时去看，这里只读它写好的"""
-            nothing = {"at": 0, "plugins": [], "bad": [], "sources": [], "authors": [], "credits": {}}
+            nothing = {"at": 0, "plugins": [], "bad": [], "sources": [], "authors": [], "credits": {}, "tag_names": {}}
             road = read(self.store.root / "roads.json", {}) if self.store else {}
             line = {"mirror": road.get("mirror", "auto"), "at": road.get("at", 0), "lines": road.get("lines", []), "can_test": bool(road.get("last"))}
             return {**(read(self.store.root / "available.json", nothing) if self.store else nothing), "github": line, "capabilities": CAPABILITIES}
