@@ -389,12 +389,12 @@ def test_lines_do_not_need_a_passkey(kit, host, tmp_path):
     assert owner.post("/manager/line", json={"mirror": "../a"}).status_code == 422
 
 
-def test_only_https_can_be_pasted(kit):
+def test_only_https_sources_can_be_added(kit):
     app = FastAPI()
     app.include_router(kit.router())
     owner = TestClient(app, headers={"x-can": "manager:use manager:install"})
+    assert owner.post("/manager/link", json={"url": ""}).status_code == owner.post("/manager/link", json={"url": "a" * 2001}).status_code == 422
     for url in ("http://a.example/a.eave", "file:///etc/passwd", ""):
-        assert owner.post("/manager/link", json={"url": url}).status_code == 422
         assert owner.post("/manager/sources", json={"name": "a", "url": url, "key": KEY}).status_code == 422
     assert owner.post("/manager/sources", json={"name": "a", "url": "https://a.example", "key": "短"}).status_code == 422
 

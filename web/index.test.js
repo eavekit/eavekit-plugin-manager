@@ -128,6 +128,16 @@ test('添加来源要验证，贴链接先看单子', async () => {
   assert.deepEqual(says, ['添加来源 远处'])
   assert.deepEqual(asked.slice(2).map(x => x[0]), [`/manager/sources/${encodeURIComponent('远处')}/off`, '/manager/authors/ab/remove'])
 })
+test('信任作者时把来源一起加上，一步没成就停下', async () => {
+  const run = async bad => {
+    const asked = []
+    const api = { post: async (path, body) => { asked.push([path, body]); return { id: path } }, get: async () => ({ last: { id: asked.at(-1)[0], state: asked.at(-1)[0] === bad ? 'refused' : 'done', why: 'x' } }) }
+    const last = await createManager({ api }, { wait: async () => {} }).welcome({ name: '某人', key: 'k', shop: { name: 'a', url: 'https://a.example', key: 'k' }, drop: 'a' })
+    return [last.state, ...asked.map(x => x[0])]
+  }
+  assert.deepEqual(await run(), ['done', '/manager/sources/a/remove', '/manager/sources', '/manager/authors'])
+  assert.deepEqual(await run('/manager/sources'), ['refused', '/manager/sources/a/remove', '/manager/sources'])
+})
 test('换线路、测线路不用验证身份', async () => {
   const asked = []
   const api = { post: async (path, body) => { asked.push([path, body]); return { id: 'x' } }, get: async () => ({ last: { id: 'x', state: 'done' } }) }

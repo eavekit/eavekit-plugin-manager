@@ -26,12 +26,12 @@ from typing import Any
 from eavekit import icon, wants, written
 from packaging.version import Version
 
-from . import official, shots
+from . import command, official, shots
 from .boot import CORE, built_in, usable
 from .bundle import FRAMEWORK, NAME, VERSION, Refused, Source, about, fetch, fetch_bundle, fits, taken
 from .credit import credit, tag_names, tongues, wrote
 from .runner import BOOT
-from .shops import CALLED, LINK, Shops, Stranger, is_key
+from .shops import CALLED, LINK, Shops, Stranger, is_key, mark
 from .site import site
 from .solve import SITE, Item, move_framework, solve, unused
 from .store import FRESH, MANY, Store, drop, read, read_slip, write
@@ -296,6 +296,65 @@ class Installer:
             out.append(Item.of(p, mine[n]["source"], self.shops.called(mine[n]["source"])) if n in mine else Item.of(p, SITE))
         return [*out, Item("eavekit", got["framework"], mine["eavekit"]["source"] if "eavekit" in mine else SITE, "屋檐框架", FRAMEWORK, essential=True)]
 
+    def _command(self, url: str) -> tuple[Mapping[str, Any], dict[str, Any]]:
+        """命令或链接要装哪一版，返回（名字、版本、来源），和给人看的几样。别人的来源还没加过，抛 Stranger，里面写着要加什么。"""
+        want = command.parse(url)
+        if isinstance(want, str):
+            return self._linked(want)
+        offers, bad = self._offers()
+        ours = [x for x in offers if x.source in self.sources]  # 内置的和配置文件里的，后台加的来源不能冒充官方
+        if want.owner:
+            homes = [f"{want.owner}/{x}".lower() for x in (want.repo, *(() if want.full else (f"{command.SHORT}{want.repo}",)))]
+            found = next((got for home in homes if (got := [x for x in ours if x.project.lower() == home])), [])
+            if not found:
+                return self._theirs(want, offers, bad)
+        elif not (found := [x for x in ours if command.called(want, x.name, x.project)]):
+            off = self.shops.built_in and self.shops.built_in not in self.shops.live()
+            why = "官方来源已停用，请先在“来源”中启用" if off else "；".join(bad[n] for n in bad if n in self.sources)
+            raise Refused(f"官方来源中没有 {want.repo}{f'（{why}）' if why else '，请检查名称。其他作者的插件请输入 eavekit install 作者名/仓库名'}")
+        return self._pick(found, want.version)
+
+    def _linked(self, url: str) -> tuple[Mapping[str, Any], dict[str, Any]]:
+        got = self.shops.paste(url, have=self.store.generation())
+        return {**got, "source": LINK}, {"by": self.shops.who(got["by"]), "able": {k: got.get(k, []) for k in ("provides", "needs", "uses")}}
+
+    def _pick(self, found: Sequence[Item], version: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """同一个插件的几版里挑一版，没说就要最新的。"""
+        last = max(found, key=lambda x: Version(x.version))
+        one = next((x for x in found if x.version == version), None) if version else last
+        if one is None:
+            raise Refused(f"{last.called} 没有 {version} 版，最新版为 {last.version}")
+        if self.store.generation().get(one.name, {}).get("version") == one.version:
+            raise Refused(f"已安装 {one.called} {one.version}，无需重新安装")
+        return {"name": one.name, "version": one.version, "source": one.source}, {"by": self.shops.who(one.by), "able": {}, "depends": list(one.row.get("depends", ()))}
+
+    def _theirs(self, want: command.Wanted, offers: Sequence[Item], bad: Mapping[str, str]) -> tuple[Mapping[str, Any], dict[str, Any]]:
+        """别人的插件：照仓库里写的来源找。"""
+        if (told := command.look(self.shops.get, want)) is None:
+            return self._linked(f"https://github.com/{want.owner}/{want.repo}" + (f"/releases/tag/v{want.version}" if want.version else ""))
+        name, project, source = told["name"], told["project"], told["source"]
+        if name in CORE:
+            raise Refused(f"{project} 使用了框架或插件管理的名称，不能安装")
+        home, new, listed = self.shops.sees(**source, project=project)
+        mine = self.store.generation().get(name)
+        if mine and new.get("drop") == mine["source"]:
+            raise Refused(f"{project} 的作者公钥已变更，以前为 {'、'.join(new['was'])}，这次为 {mark(source['key'])}。请先向作者本人核对；确认后，卸载已安装的 {name} 再重新安装")
+        if mine and mine["source"] != home:
+            raise Refused(f"已安装的 {name} 来自 {self.shops.called(mine['source'])}，如需更换来源请先卸载")
+        if home in bad:
+            raise Refused(bad[home])
+        rows = [x for x in offers if x.source == home] if home else [Item.of(r, source["name"], source["url"], source["key"]) for r in listed["plugins"]]
+        found = [x for x in rows if x.name == name and x.project.lower() == project.lower()]
+        if not found:
+            raise Refused(f"{project} 提供的来源中没有这个插件，请联系作者")
+        what, more = self._pick(found, want.version)
+        if not new and source["key"] in self.shops.trusted():
+            return what, more
+        one = next(x for x in found if x.version == what["version"])
+        e = Stranger(f"{one.called} {one.version}", source["key"], one.row, home or source["url"])
+        e.author |= {**new, "repository": f"https://github.com/{project}", "plugin": {"title": one.called, "version": one.version, "depends": more["depends"]}}
+        raise e
+
     def _wanted(self, one: Mapping[str, Any], offers: Sequence[Item], bad: Mapping[str, str], now: Mapping[str, Mapping[str, Any]], have: Sequence[Item]) -> Item:
         """点名要的这一版，来源里有没有、能不能从这里换。"""
         name = one["name"]
@@ -367,10 +426,9 @@ class Installer:
         try:
             if "off" not in ask:  # 后台没说哪些停用着，自己去看
                 self._look(again=True)
-            if ask["do"] == "link":  # 先取下来核对，后面和从来源装一样
-                got = self.shops.paste(ask["url"], have=self.store.generation())
-                what |= {"name": got["name"], "version": got["version"], "source": LINK}
-                more = {"by": self.shops.who(got["by"]), "able": {k: got.get(k, []) for k in ("provides", "needs", "uses")}}
+            if ask["do"] == "link":  # 先找到要装的是哪一版，后面和从来源装一样
+                got, more = self._command(ask["url"])
+                what |= {k: got[k] for k in ("name", "version", "source")}
             out = {**self._group({**ask, **what}), **more, "state": "ready"}
         except Stranger as e:
             out = {"state": "refused", "why": str(e), "author": e.author}

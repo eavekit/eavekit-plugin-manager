@@ -35,7 +35,7 @@ class Web(dict):
     def __call__(self, url, headers=None, most=0, seconds=None, least=None):
         self.asked.append(url)
         if url not in self:
-            raise OSError("回了 404")
+            raise net.Missing("回了 404")
         return self[url]
 
 
@@ -218,10 +218,9 @@ def test_an_old_slip_changes_nothing(it, far):
     assert do(it, "source-add", "远处", url=FAR, key=public(far.key), at=int(time.time()) - 900)["state"] == "refused" and set(seen(it)[1]) == {"main"}
 
 
-def test_nobody_else_can_pose_as_the_framework(it, far, web, monkeypatch):
+def test_nobody_else_can_pose_as_the_framework(it, far, web):
     """名字随便起，项目名照抄框架的，也不行。"""
-    monkeypatch.setattr("make.CODE", __import__("make").CODE.replace("eavekit/eavekit-plugin-{name}", "eavekit/eavekit"))
-    far.put("0.9.0")
+    far.put("0.9.0", project="eavekit/eavekit")
     web.update({f"{FAR}/{f.name}": f.read_bytes() for f in far.folder.iterdir() if f.is_file()})
     do(it, "source-add", "远处", url=FAR, key=public(far.key))
     assert {p["version"] for p in read(it.root / "available.json")["plugins"] if p["source"] == "远处"} == {"0.1.0"}
