@@ -13,7 +13,7 @@ from test_shops import do, join, paste, public, seen
 
 from eavekit_manager import lines
 from eavekit_manager.bundle import Inside, Refused, sign
-from eavekit_manager.net import Slow
+from eavekit_manager.net import Missing, Slow
 from eavekit_manager.roads import Roads
 from eavekit_manager.shops import LINK
 from eavekit_manager.store import read, write
@@ -36,7 +36,7 @@ class Net(dict):
     def __call__(self, url, headers=None, most=0, seconds=None, least=None):
         self.asked.append(url)
         if url not in self:
-            raise OSError("回了 404")
+            raise Missing("回了 404")
         return self[url](least) if callable(self[url]) else self[url]
 
     def measure(self, url, size, probe):
@@ -216,7 +216,8 @@ def test_install_from_a_mirror(it, web, far, url):
     web.asked.clear()
     got = paste(it, url)
     assert got["state"] == "ready" and it.slip(source=LINK, digest=got["digest"])["state"] == "done"
-    assert {h for h in hosts(web)} == {"api.github.com", "a.example"}
+    first = {"raw.githubusercontent.com"} if url == PAGE else set()  # 给的是仓库，先看里面有没有写来源，没有才去发布页找
+    assert {h for h in hosts(web)} == {"api.github.com", "a.example", *first}
 
 
 def test_a_mirror_cannot_bring_its_own_author(it, web, far):
@@ -234,7 +235,7 @@ def test_without_a_digest_it_goes_straight(it, web, far):
     release(web, far, digest=False)
     do(it, "author-add", "某人", key=public(far.key))
     web.asked.clear()
-    assert paste(it, PAGE)["state"] == "ready" and set(hosts(web)) == {"api.github.com"}
+    assert paste(it, PAGE)["state"] == "ready" and set(hosts(web)) == {"raw.githubusercontent.com", "api.github.com"}
 
 
 def test_a_source_kept_on_github(it, web, far):
