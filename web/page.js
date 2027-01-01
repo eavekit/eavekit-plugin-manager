@@ -65,12 +65,23 @@ export const createPage = (host, options = {}) => {
   })
   // 开关等真的改好了才拨过去，没成就弹回来，原因写在那一行：手机上往下翻了，看不到最上面那句
   const turn = p => run(p.name, async () => {
+    const also = p.on ? p.along ?? [] : [], all = [p.title, ...also.map(title)].join('、')
     Object.assign(s, { ask: null, turning: p.name, failed: null })
     try {
-      await manager.turn(p.name, !p.on, p.title).catch(e => { s.failed = { name: p.name, why: e.message } })
-      if (!s.failed) { await options.changed?.(); await load(); say(`${p.title} 已${p.on ? '停用' : '启用'}`) }
+      await manager.turn(p.name, !p.on, all, also)
+      await options.changed?.()
+      await load()
+      say(`${all} 已${p.on ? '停用' : '启用'}`)
+    } catch (e) {
+      // 打开页面以后，别人又开关过依赖它的插件：照现在的情况重新请人确认
+      if (e.status === 409 && p.on) await load().catch(() => {})
+      const now = s.plugins.find(x => x.name === p.name)
+      if (e.status === 409 && p.on && now?.on && now.along?.length && !now.keeps?.length && now.along.join() !== also.join()) s.ask = { kind: 'off', plugin: now, again: true }
+      else s.failed = { name: p.name, why: e.message }
     } finally { s.turning = '' }
   })
+  // 有插件依赖它的，先说清楚会一起停用哪些，确认了再停
+  const flick = p => { if (p.on && p.along?.length) s.ask = { kind: 'off', plugin: p }; else turn(p) }
   // 算单子要几秒，弹窗先开着。等的时候点了“先不”，算出来也不再弹
   const reckon = async (title, what, link = false) => {
     const mine = Symbol('单子')
@@ -129,11 +140,13 @@ export const createPage = (host, options = {}) => {
     const all = [...new Set(list.flatMap(p => p.tags ?? []))]
     return all.length > 1 && h('div', { class: 'eave-tags', role: 'group', 'aria-label': '按标签筛选' }, all.map(t => button(t, () => { s.tag = s.tag === t ? '' : t; s.page = 1 }, { key: t, 'aria-pressed': s.tag === t, disabled: false })))
   }
-  // 不能停的也画开关，灰着，旁边写为什么
-  const held = p => p.fixed || p.needed ? `必需：${p.needed || '后台运行必需'}` : p.on && p.users.length ? `${p.users.map(title).join('、')} 依赖此插件，不能停用或卸载` : ''
+  // 不能停的也画开关，灰着，旁边写为什么。旧版后台不说 along，有插件依赖的照旧不给停
+  const held = p => p.fixed || p.needed ? `必需：${p.needed || '后台运行必需'}` : p.on && p.keeps?.length ? `${p.keeps.map(title).join('、')} 依赖此插件，且为后台必需，不能停用或卸载`
+    : p.on && p.users.length && !p.along ? `${p.users.map(title).join('、')} 依赖此插件，不能停用或卸载` : ''
+  const noted = p => held(p) || (p.on && p.users.length ? `${p.users.map(title).join('、')} 依赖此插件，停用后才能卸载` : '')
   const toggle = p => h('input', {
     type: 'checkbox', role: 'switch', checked: p.on, disabled: !!held(p) || !!p.why || (!!s.busy && s.turning !== p.name), 'aria-label': p.title, 'aria-busy': s.turning === p.name || undefined,
-    'aria-describedby': held(p) ? `eave-held-${p.name}` : undefined, onClick: e => { e.preventDefault(); turn(p) }
+    'aria-describedby': noted(p) ? `eave-held-${p.name}` : undefined, onClick: e => { e.preventDefault(); flick(p) }
   })
   const find = hint => h('label', { class: 'eave-find' }, [h('span', '搜索插件'), h('input', { type: 'search', value: s.find, placeholder: hint, onInput: e => { s.find = e.target.value; s.page = 1 } })])
   // 一页页看。第几页记在 s 里，去了别的页面再回来还在这一页
@@ -202,6 +215,13 @@ export const createPage = (host, options = {}) => {
         ]
       }
     },
+    off: () => {
+      const p = s.ask.plugin
+      return {
+        title: `停用 ${p.title}？`, lead: s.ask.again && '依赖情况已变化，尚未停用，请重新确认。', yes: '确认停用', go: () => turn(p),
+        body: [h('p', `${p.along.map(title).join('、')} 依赖它，也会被一起停用。`), h('p', '停用后数据保留。重新启用时，需要逐个启用。')]
+      }
+    },
     bring: () => ({
       title: `安装 ${s.ask.plugin.title} ${s.ask.plugin.version}？`, lead: '尚未开始安装，点击“确认安装”后执行。', yes: '确认安装', go: () => bring(s.ask.plugin),
       body: [h('p', '此插件为站点内置，无需下载。如保留了数据和设置，可继续使用。')]
@@ -240,7 +260,7 @@ export const createPage = (host, options = {}) => {
         name(p), about(p), h('small', [p.version, p.here ? ` · 来自 ${from(p.source)}` : ' · 内置', p.auto ? ' · 依赖安装' : '', p.on ? '' : ' · 已停用']),
         p.why && small(p.because ? `未启动：依赖的 ${title(p.because)} 未启动` : `未启动：${p.why}`, true),
         p.forced && small('已强制安装，版本不兼容', true),
-        held(p) && h('small', { id: `eave-held-${p.name}` }, held(p)),
+        noted(p) && h('small', { id: `eave-held-${p.name}` }, noted(p)),
         s.failed?.name === p.name && h('small', { class: 'eave-bad', role: 'alert' }, `${p.on ? '停用' : '启用'}失败：${s.failed.why}`),
         up && h('small', { class: 'eave-up' }, `可更新到 ${up.version}`)
       ]),

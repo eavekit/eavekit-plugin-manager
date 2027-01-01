@@ -63,6 +63,10 @@ class Also(BaseModel):
     purge: bool = False
 
 
+class Along(BaseModel):
+    also: list[str] = Field(default=[], max_length=200)
+
+
 class Manager(Plugin):
     name = "manager"
     title = "插件管理"
@@ -146,7 +150,8 @@ class Manager(Plugin):
         if what:
             host.step_up(db, request, me, what)
         host.audit(db, me, action, slip["name"], detail, request)
-        for name in opens:  # 要用到的停用着，先打开
+        order = {p.name: n for n, p in enumerate(self.kit.plugins)}
+        for name in sorted(opens, key=lambda n: order.get(n, -1)):  # 要用到的停用着，先打开；被依赖的在前
             self.kit.switch(db, name, True)
             host.audit(db, me, "plugin.on", name, "", request)
         db.commit()
@@ -179,6 +184,7 @@ class Manager(Plugin):
                         "version": p.version, "on": kit.is_on(p.name), "icon": icon.of(p), "here": p.name in here,
                         "source": mine.get("source", ""), "auto": bool(mine.get("auto")),
                         "forced": p.name in kit.forced, "essential": p.essential, "fixed": p.name in kit.fixed, "users": kit.users_of(p.name),
+                        "along": [x.name for x in kit.along(p.name)], "keeps": [x.name for x in kit.keeps(p.name)],
                         "lone": self._lone(p.name) if p.name in here else [],
                         "needed": self._needed(p), "helps": self._helps(p), "why": b.why if b else "", "because": b.because if b else ""}
 
@@ -188,7 +194,7 @@ class Manager(Plugin):
                 fresh = bool(mine) and usable(row["name"], mine["version"])
                 return {**row, "core": True, "needed": row.get("needed") or "后台运行必需", "here": fresh, "source": mine["source"] if fresh else "", "lone": []}
 
-            blank = {"on": True, "icon": "", "auto": False, "forced": False, "essential": True, "fixed": True, "users": [], "why": "", "because": ""}
+            blank = {"on": True, "icon": "", "auto": False, "forced": False, "essential": True, "fixed": True, "users": [], "along": [], "keeps": [], "why": "", "because": ""}
             eaves = {"name": "eavekit", "title": "屋檐框架", "project": FRAMEWORK, "about": "加载和运行插件的基础框架",
                      "tags": [], "version": VERSION, **blank, "icon": icon.of(Plugin())}
             rows = [core(eaves), *(core(one(p)) if p.name == self.name else one(p) for p in self._every())]
@@ -302,11 +308,16 @@ class Manager(Plugin):
                 raise HTTPException(404, "没有卸载过此内置插件")
             return self._ask(db, me, request, "plugin.bring", f"安装 {name}", name, (), do="bring", name=name)
 
-        def turn(name: str, on: bool, request: Request, me, db):
+        def turn(name: str, on: bool, request: Request, me, db, also: Iterable[str] = ()):
+            also = sorted(set(also))
             if not on:
-                host.step_up(db, request, me, f"停用插件 {name}")
-            kit.switch(db, name, on)
-            host.audit(db, me, f"plugin.{'on' if on else 'off'}", name, "", request)
+                kit.refresh()
+                kit.may_switch(name, on, also)  # 先看能不能停，免得白验证一次身份
+                host.step_up(db, request, me, f"停用插件 {'、'.join([name, *also])}")
+            kit.switch(db, name, on, also)  # 拿到锁再核对一遍，这次为准
+            host.audit(db, me, f"plugin.{'on' if on else 'off'}", name, f"一起停用 {'、'.join(also)}" if also else "", request)
+            for x in also:
+                host.audit(db, me, "plugin.off", x, f"依赖 {name}，一起停用", request)
             db.commit()
             kit.refresh()
             return {"ok": True}
@@ -317,9 +328,9 @@ class Manager(Plugin):
             return turn(name, True, request, me, db)
 
         @api.post("/{name}/off")
-        def off(name: str, request: Request, me=use, db=db_):
-            """停用，马上生效，数据留着，要刚验证过身份"""
-            return turn(name, False, request, me, db)
+        def off(name: str, request: Request, body: Along | None = None, me=use, db=db_):
+            """停用，马上生效，数据留着，要刚验证过身份。`also` 是确认过要一起停用的，要和 `GET /manager` 里它的 `along` 一样，不一样回 409，什么都不动"""
+            return turn(name, False, request, me, db, body.also if body else ())
 
         @api.get("/shots/{name}")
         def shot(name: str, me=use):

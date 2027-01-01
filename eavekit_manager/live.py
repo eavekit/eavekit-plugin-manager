@@ -62,6 +62,10 @@ def load(store: Store, number: int | None = None) -> list[Plugin]:
     return out
 
 
+def _called(plugins: Iterable[Plugin]) -> str:
+    return "、".join(p.title or p.name for p in plugins)
+
+
 class LiveKit(Kit):
     keep = 1.0  # 隔多久看一次开关。几个进程各看各的，最多晚这么久
 
@@ -112,12 +116,12 @@ class LiveKit(Kit):
         except Exception:  # noqa: BLE001
             return log.exception("读不到插件的开关，先照原来的")
         turned, self._off = off ^ self._off, off
-        for p in self.plugins:
-            if self._running and p.name in turned and p.name not in self.broken:
-                try:
-                    (p.stop if p.name in off else p.start)()
-                except Exception:  # noqa: BLE001
-                    log.exception("插件 %s 开关时出错", p.name)
+        ours = [p for p in self.plugins if self._running and p.name in turned and p.name not in self.broken]  # 被依赖的在前
+        for p in [*(p for p in reversed(ours) if p.name in off), *(p for p in ours if p.name not in off)]:  # 停的先停依赖别人的，开的先开被依赖的
+            try:
+                (p.stop if p.name in off else p.start)()
+            except Exception:  # noqa: BLE001
+                log.exception("插件 %s 开关时出错", p.name)
 
     def refresh(self) -> None:
         """开关提交以后调，这个进程马上生效，别的进程一秒内生效。"""
@@ -140,21 +144,53 @@ class LiveKit(Kit):
         it = next((p for p in self.plugins if p.name == name), None)
         return [p.name for p in self.live() if it and p is not it and self._leans_on(p, it)]
 
-    def lacks(self, plugin: Plugin) -> list[str]:
-        """它必须有的插件里，哪些关着。"""
-        return sorted(p.name for p in self.plugins if p is not plugin and self._leans_on(plugin, p) and not self.is_on(p.name))
+    def along(self, name: str, off: Collection[str] | None = None) -> list[Plugin]:
+        """停用它时要一起停用的：开着的插件里必须有它的，和必须有这些插件的，一直找到底。off 是停用着的，不给就照这个进程知道的。"""
+        on = [p for p in self.plugins if p.name not in self.broken and (self.is_on(p.name) if off is None else p.name not in off)]
+        found, todo = {name}, [p for p in self.plugins if p.name == name]
+        while todo:
+            it = todo.pop()
+            more = [p for p in on if p.name not in found and self._leans_on(p, it)]
+            found |= {p.name for p in more}
+            todo += more
+        return [p for p in on if p.name in found and p.name != name]
 
-    def switch(self, db: Session, name: str, on: bool) -> None:
-        """不提交。"""
+    def keeps(self, name: str, off: Collection[str] | None = None) -> list[Plugin]:
+        """依赖它的插件里，哪些是后台必需的。有的话它就不能停用。"""
+        return [p for p in self.along(name, off) if p.name in self.fixed or p.essential]
+
+    def lacks(self, plugin: Plugin, off: Collection[str] | None = None) -> list[str]:
+        """它必须有的插件里，哪些关着。"""
+        return sorted(p.name for p in self.plugins if p is not plugin and self._leans_on(plugin, p) and (not self.is_on(p.name) if off is None else p.name in off))
+
+    def may_switch(self, name: str, on: bool, also: Collection[str] = (), off: Collection[str] | None = None) -> None:
+        """能不能开关，不能的抛 HTTPException。also 是确认过要一起停用的，和现在的情况不一样就不行。"""
         plugin = next((p for p in self.plugins if p.name == name), None)
         if plugin is None:
             raise HTTPException(404, "插件未安装")
         if name in self.fixed:
             raise HTTPException(422, "后台必需的插件，不能停用")
-        if not on and (users := self.users_of(name)):
-            raise HTTPException(409, f"{'、'.join(users)} 依赖此插件，请先停用这些插件")
-        if on and (lack := self.lacks(plugin)):
-            raise HTTPException(409, f"此插件依赖 {'、'.join(lack)}，请先启用")
+        if on:
+            if lack := self.lacks(plugin, off):
+                raise HTTPException(409, f"此插件依赖 {_called(p for p in self.plugins if p.name in lack)}，请先启用")
+            return
+        if kept := self.keeps(name, off):
+            raise HTTPException(422, f"{_called(kept)} 依赖此插件，且为后台必需，不能停用")
+        users = self.along(name, off)
+        if {p.name for p in users} != set(also):
+            changed = "依赖情况已变化，请重新确认" if also else "请确认后再停用"
+            raise HTTPException(409, f"{_called(users)} 依赖此插件，也会被一起停用，{changed}" if users else changed)
+
+    def switch(self, db: Session, name: str, on: bool, also: Collection[str] = ()) -> None:
+        """不提交。停用时，also 要正好是 along() 里的那些，它们一起停用。"""
+        self._put(db, "manager", True)  # 占住这一行，几个人同时开关的排队，不然会留下开着、依赖却停用了的。它本来就停不了
+        off = {r.name for r in db.execute(select(switches)) if not r.on} - self.fixed
+        self.may_switch(name, on, also, off)
+        for one in (name, *(() if on else also)):
+            self._put(db, one, on)
+
+    @staticmethod
+    def _put(db: Session, name: str, on: bool) -> None:
         put = update(switches).where(switches.c.name == name).values(on=on)
         if not db.execute(put).rowcount:
             try:

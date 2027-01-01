@@ -41,7 +41,8 @@ export const createManager = (host, { wait = sleep } = {}) => {
     installed: () => api.get('/manager'),
     available: () => api.get('/manager/available'),
     refresh: () => api.post('/manager/refresh'),
-    turn: (name, on, title = name) => sure(`停用 ${title}`, () => api.post(`/manager/${name}/${on ? 'on' : 'off'}`)),
+    // 停用时，also 是确认过要一起停用的插件名，照 installed() 里这个插件的 along 给。不一样时后台回 409，什么都不动，重新读一遍再请人确认
+    turn: (name, on, title = name, also = []) => sure(`停用 ${title}`, () => api.post(`/manager/${name}/${on ? 'on' : 'off'}`, !on && also.length ? { also } : undefined)),
     // 先看单子：要一起动哪些。more 是一起装的另外几个 [{ name, version, source }]，一共最多 20 个。凑不齐时 state 是 refused，why 是原因
     plan: async ({ name, version, source, force = false, more = [] }) => {
       const got = await planned(await api.post('/manager/plan', { name, version, source, force, more }))
