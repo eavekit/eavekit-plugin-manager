@@ -162,7 +162,7 @@ class Shops:
     def _each(self, source: Source) -> Iterator[tuple[str, Callable[[str], str]]]:
         """和 roads.each 一样。内置的先走它自己的网址，代号是空的，不行再走放在 GitHub 上的那份。
 
-        官网镜像排在测速合格的 GitHub 线路后面、不合格的前面：它是台小服务器，只在别的都慢或不通时用。刚出过错的排最后。"""
+        官网镜像排在测速合格的 GitHub 线路后面、不合格的前面：它只作后备，别的都慢或不通时才用。刚出过错的排最后。"""
         if source.name != self.built_in:
             yield from self.roads.each(source.url)
             return
