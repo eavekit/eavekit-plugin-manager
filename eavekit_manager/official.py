@@ -8,8 +8,11 @@ from .bundle import Source
 NAME = "main"
 URL = "https://eavekit.github.io/awesome-eavekit"
 BACKUP = "https://raw.githubusercontent.com/eavekit/awesome-eavekit/site"  # 同样的文件，上面那个连不上时用，能走镜像
-# 先用第一把，后面的是备用。见过用后一把签的清单，前面的就再也不认，所以泄露了换成下一把就行。空着就是还没有官方来源
-KEYS: tuple[str, ...] = ()
+# 先用第一把，后面的是备用。见过用后一把签的清单，前面的就再也不认，所以泄露了换成下一把就行。和那个仓库的 keys.txt 一样
+KEYS: tuple[str, ...] = (
+    "NQACmCFswqs/693k/bsza4VSeweigIiZALZfBBNmcxo=",
+    "kp3bj8cz0X0sz8X5TnaWSyRUK/HtuUzR6raiwLGIS/Q=",
+)
 
 
 def source() -> Source | None:
