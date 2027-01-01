@@ -230,6 +230,25 @@ class Shops:
             raise wrong
         return max(got, key=lambda x: ([source.key, *later].index(x["key"]), x["serial"]))
 
+    def sees(self, name: str, url: str, key: str, project: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        """别人在仓库里写的来源。已经有的，返回它的名字；没有的，返回要怎么加：shop 是新来源，drop 是要换掉的旧来源，was 是以前认的、和这次不同的公钥指纹。
+
+        另外返回它的清单，只有新来源才有。清单的签名对不上、连不上，抛 Refused。"""
+        every, url = self.every(), url.rstrip("/")
+        same = [s for s in every.values() if s.url.rstrip("/").lower() == url.lower()]
+        if had := next((s for s in same if s.key == key), None):
+            if had.name not in self.live():
+                raise Refused(f"来源 {had.called} 已停用，请先在“来源”中启用")
+            return had.name, {}, {}
+        if set_ := next((s for s in same if s.name in self.written), None):
+            raise Refused(f"作者提供的公钥（指纹 {mark(key)}）与服务器配置文件中来源 {set_.called} 的公钥（指纹 {mark(set_.key)}）不同，不能安装。请向作者核对，确认后修改配置文件")
+        drop, owner = same[0].name if same else "", project.partition("/")[0]
+        used = {LINK, *RESERVED, *every, *(s.called for s in every.values())} - ({drop} if drop else set())
+        free = next(n for n in (name, owner, *(f"{owner}-{i}" for i in range(2, MANY * 9))) if n not in used)
+        old = {*(s.key for s in same), *(k for k, who in self._told()["authors"].items() if who.lower() in (name.lower(), owner.lower()))}
+        got = self.listing(Source(free, url, key), 0, self.get, time.monotonic() + SECONDS)
+        return "", {"shop": {"name": free, "url": url, "key": key}, "drop": drop, "was": sorted(mark(k) for k in old - {key}), "known": key in self.trusted()}, got
+
     def authors(self) -> list[dict[str, Any]]:
         """在后台信任过的作者，随时能取消。内置的和配置文件里的不在这里。"""
         return [{"name": who, "mark": mark(k)} for k, who in self._told()["authors"].items()]

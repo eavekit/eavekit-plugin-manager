@@ -26,6 +26,10 @@ class Slow(OSError):
         self.speed = speed
 
 
+class Missing(OSError):
+    """连上了，没有这个东西。"""
+
+
 def is_public(ip: str) -> bool:
     """外面的地址才算。包着 IPv4 的几种 IPv6 拆开看里面的。"""
     it = ipaddress.ip_address(ip.partition("%")[0])
@@ -121,7 +125,7 @@ def fetch_public(url: str, headers: Mapping[str, str] | None = None, most: int =
     until = time.monotonic() + (seconds or SECONDS)
     with _open(url, headers, until) as (r, host):
         if r.status != 200:
-            raise OSError(f"{host} 返回 {r.status}")
+            raise (Missing if r.status == 404 else OSError)(f"{host} 返回 {r.status}")
         data, began, had = bytearray(), time.monotonic(), 0
         while piece := r.read1(65536):
             data += piece

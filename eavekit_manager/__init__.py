@@ -51,7 +51,7 @@ class Author(BaseModel):
 
 
 class Link(BaseModel):
-    url: str = Field(max_length=2000, pattern=r"^https://")
+    url: str = Field(min_length=1, max_length=2000)  # 也可以是 eavekit install 那样的命令，认写法的是安装的一方
 
 
 class Line(BaseModel):
@@ -233,7 +233,7 @@ class Manager(Plugin):
 
         @api.post("/link", status_code=202)
         def link(body: Link, me=change):
-            """贴一个 .eave 或 GitHub 发布页的地址：取下来核对签名，再和 `/plan` 一样算单子"""
+            """贴一条安装命令，或 .eave、GitHub 发布页的地址：找到要装的是哪一版，再和 `/plan` 一样算单子。命令只认写法，不会运行"""
             return {"id": self._free().plan(do="link", off=kit.turned_off(), url=body.url)}
 
         def shop(db, me, request, do: str, what: str, name: str, detail: str = "", **more) -> dict:

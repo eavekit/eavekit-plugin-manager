@@ -118,8 +118,8 @@ export const createPage = (host, options = {}) => {
     for (let n = 0; n < 20 && s.at === before; n++) { await wait(500); s.at = (await manager.available()).at }
   })
 
-  // 贴链接：先取下来看是谁签的，再和别的一样看单子
-  const paste = () => run('link', () => reckon('链接中的插件', () => manager.link(s.url.trim()), true, paste))
+  // 贴命令或链接：先取下来看是谁签的，再和别的一样看单子
+  const paste = () => run('link', () => reckon('安装插件', () => manager.link(s.url.trim()), true, paste))
   // 改来源和作者，服务不停
   const shift = (busy, done, what, after) => run(busy, async () => {
     s.ask = null
@@ -127,9 +127,9 @@ export const createPage = (host, options = {}) => {
     if (last.state === 'done') { say(done); after?.() } else ended('操作未执行', last.why, true)
   })
   const welcome = async () => {
-    const { key, again } = s.ask, name = s.called.trim()
+    const { key, again, shop, drop } = s.ask, name = s.called.trim()
     let fine = false
-    await shift('link', `已信任 ${name}`, () => manager.addAuthor({ name, key }), () => { s.called = ''; fine = true })
+    await shift('link', `已信任 ${name}`, () => manager.welcome({ name, key, shop, drop }), () => { s.called = ''; fine = true })
     if (fine) await again?.()
   }
 
@@ -185,6 +185,8 @@ export const createPage = (host, options = {}) => {
   const from = name => s.sources.find(x => x.name === name)?.title ?? name
   const title = name => s.plugins.find(p => p.name === name)?.title ?? name
 
+  const needed = list => list.map(x => { const project = x.split(/[\s<>=!~]/)[0]; return s.plugins.find(p => p.project === project)?.title ?? s.list.find(p => p.project === project)?.title ?? project }).join('、') || '无'
+
   // 弹窗里放什么。点了安装、更新、卸掉，什么都还没动，要在这里确认；算单子、正在装、装好没有，也在这里说
   const plan = () => {
     const { plan, link } = s.ask, able = Object.values(plan.able ?? {}).flat(), up = plan.items.every(x => x.from), does = up ? '更新' : '安装'
@@ -195,6 +197,7 @@ export const createPage = (host, options = {}) => {
       yes: plan.items.length > 1 ? `确认${does}，一共 ${plan.items.length} 个` : `确认${does}`, go: () => install(plan, many || ` ${main.title} `, does),
       body: [
         plan.by && h('p', [h('b', `${plan.by.name} 签名`), ' ', small(`公钥指纹 ${plan.by.mark}`)]),
+        plan.depends && small(`依赖插件：${needed(plan.depends)}`),
         plan.by && able.length > 0 && small(`涉及的能力：${[...new Set(able)].map(c => s.names[c] ?? c).join('、')}`),
         h('p', up ? '更新前会自动备份，后台将中断几秒；失败时自动回退。' : '插件将在此服务器上运行，并可访问全部数据，请只安装可信的插件。安装前会自动备份，后台将中断几秒；失败时自动回退。'),
         plan.versions.length > 0 && h('div', { class: 'eave-bad' }, [h('b', '版本不兼容，将强制安装：'), ...plan.versions.map(f => h('div', f)), h('div', '启动失败时自动回退。插件或框架版本变化后需要重新确认。')]),
@@ -242,14 +245,16 @@ export const createPage = (host, options = {}) => {
     }),
     drop: () => ({ title: `${s.ask.verb}${s.ask.title}？`, body: [h('p', s.ask.what)], yes: `确认${s.ask.verb}`, go: s.ask.go }),
     stranger: () => ({
-      title: '信任此作者？', body: [
-        h('p', s.ask.why),
+      title: s.ask.known ? '添加此作者的来源？' : '信任此作者？', body: [
+        h('p', s.ask.known ? '作者已受信任，添加来源后才能安装和更新此插件。' : s.ask.why),
+        s.ask.was?.length > 0 && h('p', { class: 'eave-bad', role: 'alert' }, h('b', `公钥已变更。以前信任的指纹为 ${s.ask.was.join('、')}，这次为 ${s.ask.mark}。可能是作者更换了密钥，也可能是有人冒充，请先向作者本人核对，未确认前不要继续。${s.ask.drop ? '继续后将替换原来的来源。' : ''}`)),
         h('dl', [
+          ...s.ask.plugin ? [h('dt', '插件'), h('dd', `${s.ask.plugin.title} ${s.ask.plugin.version}`), h('dt', '依赖插件'), h('dd', needed(s.ask.plugin.depends))] : [],
           h('dt', '作者'), h('dd', [...people(s.ask.authors), '（由插件自己填写）']), ...s.ask.repository ? [h('dt', '源码'), h('dd', [code(s.ask)])] : [],
           ...s.ask.source ? [h('dt', '来源'), h('dd', from(s.ask.source))] : [], h('dt', '公钥指纹'), h('dd', h('b', s.ask.mark))
         ]),
         h('p', h('b', '插件会在此服务器上运行，可以读取和修改网站的全部数据，请先确认信任作者。')), h('p', '用户名可以冒充，公钥指纹不能。请先向作者本人核对指纹。'), h('p', '信任后，可以安装此作者签名的所有插件和更新，不再询问；每次安装仍需确认。可以随时在“来源”中取消信任。'), field('备注名', s.called, v => { s.called = v }, { maxlength: 40, pattern: '[\\p{L}\\p{N}_.\\-]+' })],
-      yes: '信任此作者', go: welcome
+      yes: s.ask.known ? '添加来源' : '信任此作者', go: welcome
     }),
     busy: () => ({ title: s.ask.title, body: [h('p', { role: 'status' }, STEPS[s.ask.step] ? `正在${STEPS[s.ask.step]}` : '后台将中断几秒，完成后在此显示结果。'), lasted()], no: '关闭（在后台继续）' }),
     done: () => ({ title: s.ask.title, bad: s.ask.bad, body: [h('p', { role: 'status' }, s.ask.text)], no: '关闭',
@@ -293,7 +298,7 @@ export const createPage = (host, options = {}) => {
       toggle(p)
     ])
   }
-  const linked = () => h('div', { class: 'eave-link' }, form(s.busy === 'link' ? '检查中' : '检查', paste, [field('通过链接安装', s.url, v => { s.url = v }, { type: 'url', pattern: 'https://.*', placeholder: '.eave 文件或 GitHub 发布页' })]))
+  const linked = () => h('div', { class: 'eave-link' }, form(s.busy === 'link' ? '检查中' : '检查', paste, [field('通过命令或链接安装', s.url, v => { s.url = v }, { maxlength: 2000, placeholder: 'eavekit install drive' })]))
   // 市场：一张张卡片，点进去看清楚再装。同一个插件几家都有的，各占一张
   const key = p => `${p.source} ${p.name}`
   const best = all => all.find(x => !x.problems.length && !x.versions.length) ?? all.find(x => !x.problems.length) ?? all[0]

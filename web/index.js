@@ -57,12 +57,24 @@ export const createManager = (host, { wait = sleep } = {}) => {
       // 安装的一方用镜像里自带的那份，可能比页面旧，只认得第一个
       return got.state === 'ready' && (got.more?.length ?? 0) < more.length ? { ...got, state: 'refused', why: '更新站点后才能批量安装，目前请逐个安装' } : got
     },
-    // 贴一个链接，也是先看单子。作者没信任过时 state 是 refused，author 里是他自己写的用户名、公钥和指纹，plan 也一样
+    // 贴一条安装命令或一个链接，也是先看单子。作者没信任过时 state 是 refused，author 里是他自己写的用户名、公钥和指纹，plan 也一样
+    // author.shop 是还要添加的来源，author.drop 是要先移除的旧来源，author.was 是以前信任的、和这次不同的公钥指纹。用 welcome 一次做完
     link: async url => planned(await api.post('/manager/link', { url })),
     addSource: ({ name, url, key }) => change(`添加来源 ${name}`, '/manager/sources', { name, url, key }),
     turnSource: (name, on, title = name) => change(`${on ? '启用' : '停用'}来源 ${title}`, `/manager/sources/${encodeURIComponent(name)}/${on ? 'on' : 'off'}`),
     removeSource: name => change(`移除来源 ${name}`, `/manager/sources/${encodeURIComponent(name)}/remove`),
     addAuthor: ({ name, key }) => change(`信任作者 ${name}`, '/manager/authors', { name, key }),
+    // 照 link 给的 author 添加来源、信任作者，name 是备注名。一步没成就停下，返回那一步的结果
+    welcome: async ({ name, key, shop, drop }) => {
+      const steps = [
+        ...drop ? [['移除旧来源', `/manager/sources/${encodeURIComponent(drop)}/remove`]] : [],
+        ...shop ? [[`添加来源 ${shop.name}`, '/manager/sources', shop]] : [],
+        [`信任作者 ${name}`, '/manager/authors', { name, key }]
+      ]
+      let last
+      for (const step of steps) if ((last = await change(...step)).state !== 'done') break
+      return last
+    },
     removeAuthor: ({ name, mark }) => change(`取消信任作者 ${name}`, `/manager/authors/${mark}/remove`),
     // GitHub 走哪条线路：auto、direct 或镜像的代号。换不了装的是什么，不用验证身份
     line: mirror => change('', '/manager/line', { mirror }),
