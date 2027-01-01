@@ -47,7 +47,8 @@ class Stranger(Refused):
     def __init__(self, title: str, key: str, told: Mapping[str, Any], source: str) -> None:
         """told 是清单或包里的那一行，source 是从哪里来的，给人看。"""
         super().__init__(f"{title} 的签名有效，但作者尚未受信任（指纹 {mark(key)}）")
-        self.author = {"key": key, "mark": mark(key), "source": source, **credit(told, "other")}
+        who = credit(told, "other")
+        self.author = {"key": key, "mark": mark(key), "source": source, "authors": who["authors"], "repository": who["repository"]}  # 不带 kind，旧页面会拿它当弹窗的种类
 
 
 def mark(key: str) -> str:

@@ -1,4 +1,4 @@
-"""插件是谁写的、源码在哪、有没有人审核过。官方清单里的以清单为准，别的都是插件自己写的，要照实说明。
+"""插件是谁写的、源码在哪、有没有审核过。官方清单里的以清单为准，别的都是插件自己写的，要照实说明。
 
 只拼出 GitHub 的网址给人点，不去问 GitHub。
 """
@@ -38,7 +38,7 @@ def wrote(code: str, kind: str) -> list[str]:
 
 
 def credit(told: Mapping[str, Any], kind: str) -> dict[str, Any]:
-    """给页面看的。kind 是 official（在官方清单里）、site（站点自带，或来源写在配置文件里）、other（别的，没有审核过）。"""
+    """给页面看的。kind 是 official（官方清单里的，页面标“已审核”）、site（站点自带，或来源写在配置文件里）、other（别的）。"""
     project = told.get("project", "")
     there = isinstance(project, str) and wants.PROJECT.fullmatch(project)
     return {"authors": people(told.get("authors")), "repository": f"https://github.com/{project}" if there else "", "kind": kind}

@@ -108,7 +108,7 @@ def test_add_a_source_then_install_from_it(it, far):
     assert ("远处", "notes") in plugins and sources["远处"]["state"] == "ok" and sources["远处"]["at"] and not sources["远处"]["written"]
     assert sources["main"]["written"] and sources["main"]["url"] == ""  # 服务器上的路径不给页面
     got = it.look(source="远处")  # 加了来源不等于信任作者，头一次装时才问
-    assert got["state"] == "refused" and got["author"]["key"] == key and got["author"]["mark"] == mark(key) and got["author"]["source"] == "远处"
+    assert got["state"] == "refused" and got["author"]["key"] == key and got["author"]["mark"] == mark(key) and got["author"]["source"] == "远处" and "kind" not in got["author"]
     assert it.slip(source="远处")["state"] == "refused" and "notes" not in it.store.generation() and not sources["远处"]["trusted"]
     assert do(it, "author-add", "某人", key=key)["state"] == "done"
     assert it.slip(source="远处")["state"] == "done" and it.store.generation()["notes"]["source"] == "远处"

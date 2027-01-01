@@ -286,7 +286,7 @@ def test_authors_come_from_the_official_list(tmp_path, spare, net):
 
 
 def test_others_cannot_pass_as_official(tmp_path, spare, net):
-    """名字、项目、作者照抄官方的，还是未经审核。"""
+    """名字、项目、作者照抄官方的，也没有“已审核”。"""
     told(spare, authors=["muyangplus"])
     up(net, spare)
     far = Shop(tmp_path / "far")

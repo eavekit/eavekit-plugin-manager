@@ -90,7 +90,7 @@ export const createPage = (host, options = {}) => {
     clock()
     try {
       const plan = await what()
-      next = plan.state !== 'refused' ? { kind: 'plan', plan, link } : plan.author ? { kind: 'stranger', ...plan.author, why: plan.why, again } : { kind: 'done', title: '无法安装', text: plan.why, bad: true }
+      next = plan.state !== 'refused' ? { kind: 'plan', plan, link } : plan.author ? { ...plan.author, kind: 'stranger', why: plan.why, again } : { kind: 'done', title: '无法安装', text: plan.why, bad: true }
     } catch (e) { next = { kind: 'done', title: '无法安装', text: e.message, bad: true } }
     if (s.ask?.mine !== mine) return
     s.ask = next
@@ -135,15 +135,16 @@ export const createPage = (host, options = {}) => {
   const button = (text, onClick, more = {}) => h('button', { type: 'button', disabled: !!s.busy, onClick, ...more }, text)
   const small = (text, bad) => text && h('small', { class: bad && 'eave-bad' }, text)
   const about = p => p.about && h('span', p.about)
-  const name = (p, c) => h('div', { class: 'eave-name' }, [h('strong', p.title), unread(c), ...(p.tags ?? []).map(t => h('i', { key: t }, t))])
+  const name = (p, c) => h('div', { class: 'eave-name' }, [h('strong', p.title), passed(c), ...(p.tags ?? []).map(t => h('i', { key: t }, t))])
   // 谁写的、源码在哪、从哪个更新源装。只是链接，不去问 GitHub。官方清单里没有的，都是插件自己写的，要说明
   const away = (text, href) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text)
   const people = list => list?.length ? list.flatMap((x, n) => [n ? '、' : '', away(x, `https://github.com/${encodeURIComponent(x)}`)]) : ['未注明']
   const code = c => c.repository && away(c.repository.replace('https://github.com/', ''), c.repository)
   const credited = p => s.credits[p.name] ?? { authors: [], repository: '' }
   const own = c => c.kind === 'other' || c.listed === false && c.authors?.length > 0
-  const by = c => c && h('small', { class: 'eave-by' }, ['作者：', ...people(c.authors), ...code(c) ? [' · 源码：', code(c)] : [], own(c) ? '（由插件自己填写）' : ''])
-  const unread = c => c?.kind === 'other' && h('b', { class: 'eave-warn' }, '未经审核')
+  const by = c => c && h('small', { class: 'eave-by' }, ['作者：', ...people(c.authors), ...code(c) ? [' · 源码：', code(c)] : [], own(c) && '（由插件自己填写）'])
+  // 只有官方签名清单里的才有，后台照签名的公钥判断，插件和别的来源写什么都不算
+  const passed = c => c?.kind === 'official' && h('b', { class: 'eave-passed', title: '收录时检查过，不担保没有问题' }, '已审核')
   const kept = list => s.tag ? list.filter(p => p.tags?.includes(s.tag)) : list
   // 只看带某个标签的，再点一下放开
   const pick = list => {
@@ -187,12 +188,10 @@ export const createPage = (host, options = {}) => {
     const { plan, link } = s.ask, able = Object.values(plan.able ?? {}).flat(), up = plan.items.every(x => x.from), does = up ? '更新' : '安装'
     const asked = [plan, ...plan.more ?? []].map(x => x.name), main = plan.items.find(x => x.name === plan.name), many = asked.length > 1 && `这 ${asked.length} 个插件`
     const skipped = x => updates(s.plugins, s.list).find(u => u.name === x.name && u.version === x.version)?.skipped ?? [x]
-    const risky = plan.items.filter(x => plan.credits?.[x.name]?.kind === 'other')
     return {
       title: many ? `${does}${many}？` : `${does} ${main.title} ${main.version}？`, lead: `尚未开始${does}，点击“确认${does}”后执行。`,
       yes: plan.items.length > 1 ? `确认${does}，一共 ${plan.items.length} 个` : `确认${does}`, go: () => install(plan, many || ` ${main.title} `, does),
       body: [
-        risky.length > 0 && h('div', { class: 'eave-risk', role: 'note' }, [h('b', `未经审核：${risky.map(x => x.title).join('、')}`), h('div', '官方没有检查过，作者和源码地址由插件自己填写。插件会在此服务器上运行，可以读取和修改网站的全部数据。请先确认信任它的作者。')]),
         plan.by && h('p', [h('b', `${plan.by.name} 签名`), ' ', small(`公钥指纹 ${plan.by.mark}`)]),
         plan.by && able.length > 0 && small(`涉及的能力：${[...new Set(able)].map(c => s.names[c] ?? c).join('、')}`),
         h('p', up ? '更新前会自动备份，后台将中断几秒；失败时自动回退。' : '插件将在此服务器上运行，并可访问全部数据，请只安装可信的插件。安装前会自动备份，后台将中断几秒；失败时自动回退。'),
@@ -201,7 +200,7 @@ export const createPage = (host, options = {}) => {
         plan.unsure.length > 0 && small(`兼容性未知：${plan.unsure.join('、')}。任一插件启动失败，将全部回退，不更新框架`),
         plan.opens.length > 0 && h('p', `${plan.opens.map(x => x.title).join('、')} 已停用，安装时将自动启用。`),
         h('ol', { class: 'eave-plan' }, plan.items.map(x => h('li', { key: x.name }, [
-          h('div', [h('b', x.title), ` ${x.from ? `${x.from} → ${x.version}` : x.version}`, h('small', ` 来自 ${from(x.source)}`)]),
+          h('div', [h('b', x.title), ' ', passed(plan.credits?.[x.name]), ` ${x.from ? `${x.from} → ${x.version}` : x.version}`, h('small', ` 来自 ${from(x.source)}`)]),
           by(plan.credits?.[x.name]),
           !asked.includes(x.name) && [!x.from && small(x.about), small(x.why)],
           x.essential && small(x.now_essential ? '从此版本起，该插件出错时后台将停止运行' : '该插件出错时后台将停止运行', true),
@@ -247,7 +246,7 @@ export const createPage = (host, options = {}) => {
           h('dt', '作者'), h('dd', [...people(s.ask.authors), '（由插件自己填写）']), ...s.ask.repository ? [h('dt', '源码'), h('dd', [code(s.ask)])] : [],
           ...s.ask.source ? [h('dt', '来源'), h('dd', from(s.ask.source))] : [], h('dt', '公钥指纹'), h('dd', h('b', s.ask.mark))
         ]),
-        h('p', '用户名可以冒充，公钥指纹不能。请先向作者本人核对指纹。'), h('p', '信任后，可以安装此作者签名的所有插件和更新，不再询问；每次安装仍需确认。可以随时在“来源”中取消信任。'), field('备注名', s.called, v => { s.called = v }, { maxlength: 40, pattern: '[\\p{L}\\p{N}_.\\-]+' })],
+        h('p', h('b', '插件会在此服务器上运行，可以读取和修改网站的全部数据，请先确认信任作者。')), h('p', '用户名可以冒充，公钥指纹不能。请先向作者本人核对指纹。'), h('p', '信任后，可以安装此作者签名的所有插件和更新，不再询问；每次安装仍需确认。可以随时在“来源”中取消信任。'), field('备注名', s.called, v => { s.called = v }, { maxlength: 40, pattern: '[\\p{L}\\p{N}_.\\-]+' })],
       yes: '信任此作者', go: welcome
     }),
     busy: () => ({ title: s.ask.title, body: [h('p', { role: 'status' }, STEPS[s.ask.step] ? `正在${STEPS[s.ask.step]}` : '后台将中断几秒，完成后在此显示结果。'), lasted()], no: '关闭（在后台继续）' }),
@@ -323,8 +322,8 @@ export const createPage = (host, options = {}) => {
       h('span', { class: 'eave-cover' }, shots(p).length ? image(shots(p)[0], { alt: '' }) : icon(p)),
       h('span', { class: 'eave-top' }, [icon(p), h('strong', p.title), h('small', { class: { 'eave-up': at.up, 'eave-bad': at.bad } }, at.text)]),
       h('span', { class: 'eave-brief' }, p.about),
-      p.authors && h('small', `作者：${p.authors.join('、') || '未注明'}`), unread(p),
-      h('span', { class: 'eave-name' }, (p.tags ?? []).map(t => h('i', { key: t }, t)))
+      p.authors && h('span', h('small', `作者：${p.authors.join('、') || '未注明'}`)),
+      h('span', { class: 'eave-name' }, [passed(p), ...(p.tags ?? []).map(t => h('i', { key: t }, t))])
     ]), p.own && may && h('div', { class: 'eave-do' }, [h('small', '内置'), button('安装', () => { s.ask = { kind: 'bring', plugin: p } }, { 'aria-label': `安装 ${p.title}` })]), can && h('div', { class: 'eave-do' }, [
       h('label', [h('input', { type: 'checkbox', checked: on, disabled: !!s.busy || !on && Object.keys(s.picked).length >= 20, 'aria-label': `选择 ${p.title}`, onChange: () => choose(p, can) }), ' 选择']),
       button(can.up ? '更新' : '安装', () => look(p, can.version, can.source), { 'aria-label': `${can.up ? '更新' : '安装'} ${p.title}` })
@@ -347,7 +346,7 @@ export const createPage = (host, options = {}) => {
     const have = s.plugins.find(x => x.name === p.name), up = at.up && updates([have], s.list)[0]
     return h('article', { class: 'eave-detail', ref: el => { top = el }, tabindex: -1, 'aria-label': p.title }, [
       button('返回市场', close),
-      h('header', [icon(p), h('div', { class: 'eave-what' }, [h('h2', p.title), about(p), p.tags?.length > 0 && h('div', { class: 'eave-name' }, p.tags.map(t => h('i', { key: t }, t))), p.authors && by(p), h('div', [unread(p)]), small(`${p.version} · ${p.own ? '内置' : `来自 ${from(p.source)}`}`)]),
+      h('header', [icon(p), h('div', { class: 'eave-what' }, [h('h2', p.title), about(p), (p.tags?.length > 0 || p.kind === 'official') && h('div', { class: 'eave-name' }, [passed(p), ...(p.tags ?? []).map(t => h('i', { key: t }, t))]), p.authors && by(p), small(`${p.version} · ${p.own ? '内置' : `来自 ${from(p.source)}`}`)]),
         s.busy === p.name ? h('span', { class: 'eave-busy', role: 'status' }, '处理中') : have && !up ? h('span', { class: 'eave-busy' }, at.text)
           : may && p.own ? button('安装', () => { s.ask = { kind: 'bring', plugin: p } }, { class: 'eave-main' }) : may && button(up ? '更新' : !stuck && p.versions.length ? '强制安装' : '安装', () => look(p, up?.version ?? p.version, p.source, !up && !stuck && p.versions.length > 0), { class: 'eave-main', disabled: !!s.busy || stuck }),
         have && settable(p.name) && button('设置', () => options.settings(p.name))]),
