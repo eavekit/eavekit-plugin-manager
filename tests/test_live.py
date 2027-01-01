@@ -7,8 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 from eavekit import KitError, Plugin, testing
+from eavekit.tables import on_sqlite
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from eavekit_manager import LiveKit, Manager
 from eavekit_manager.child import no_room
@@ -181,10 +184,10 @@ def test_another_process_changed_it_just_now(chain, chained, host):
 def test_two_people_at_the_same_moment(chain, chained, host):
     """一个正在打开依赖它的，还没提交；另一个来停它，要等前一个做完再核对，不会留下开着、依赖却停用了的。"""
     chained.post("/manager/club/off")
-    got = []
+    got, apart = [], on_sqlite(create_engine(host.engine().url))  # 测试的站点只有一条连接，另一个人要用自己的
 
     def other():
-        with host.session() as db:
+        with Session(apart) as db:
             try:
                 chain.switch(db, "shelf", False, ["reader"])
                 db.commit()
@@ -200,6 +203,7 @@ def test_two_people_at_the_same_moment(chain, chained, host):
         assert got == []  # 等着
         db.commit()
     late.join(10)
+    apart.dispose()
     chain.refresh()
     assert got == [409] and chain.is_on("shelf") and chain.is_on("club")
 
