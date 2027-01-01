@@ -97,6 +97,11 @@ class Roads:
         self._save(speeds=speeds, at=time.time(), stale=False)
         return speeds
 
+    def poor(self, way: str) -> bool:
+        """测出来太慢，或者刚出过错。没测过的不算。"""
+        speed = self._told()["speeds"].get(way)
+        return self._rest.get(way, 0) > time.monotonic() or speed is not None and speed < self._lines()["probe"]["min_bytes_per_second"]
+
     def failed(self, way: str) -> None:
         """这条先歇着，下回重新测。测速通、真下载不通的也有，所以测完还歇着，站长自己点了再测才放出来。"""
         self._rest[way] = time.monotonic() + self._lines()["probe"]["rest_minutes"] * 60

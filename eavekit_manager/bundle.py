@@ -32,6 +32,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import Version
 
 from . import shots
+from .credit import wrote
 
 NAME, VERSION = re.compile(r"[a-z][a-z0-9_]{0,39}"), re.compile(r"\d{1,6}\.\d{1,6}\.\d{1,6}")
 MODULE = re.compile(r"[a-z][a-z0-9_]*:[A-Za-z][A-Za-z0-9_]*")
@@ -63,7 +64,10 @@ class Source:
 
     @property
     def called(self) -> str:
-        return self.title or ("官方来源" if self.name == "main" else self.name)
+        """只有官方那几把公钥的来源才叫官方，站点自己写的叫自己的名字。"""
+        from . import official
+
+        return self.title or ("官方来源" if self.key in official.KEYS else self.name)
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"https://.+|file:///.+|http://127\.0\.0\.1(:\d+)?(/.*)?", self.url):
@@ -184,6 +188,8 @@ def publish(folder: Path, key: Ed25519PrivateKey, days: float = 90) -> int:
             raise Refused(f"有两个 {told['name']} {told['version']}")
         seen.add(which)
         shown = {"tags": tags(data), "icon": picture(data), "shots": list(mine := shots.inside(data))}
+        if who := authors(data):
+            shown["authors"] = who
         rows.append({**{k: told[k] for k in sorted(LISTED)}, **shown, "file": file.name, "sha256": hashlib.sha256(data).hexdigest()})
         pictures |= mine
     old = json.loads((folder / "index.json").read_text("utf-8")) if (folder / "index.json").is_file() else {"serial": 0, "plugins": []}
@@ -263,6 +269,13 @@ def tags(data: bytes) -> list[str]:
         except ValueError:  # 框架自己的包没有插件类
             return []
     return [] if written.bad_tags(got) else list(got)
+
+
+def authors(data: bytes) -> list[str]:
+    """包里的插件自己写的作者，about 查过的包才能交进来。和标签一样只写进清单。"""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        home, _, kind = json.loads(z.read("plugin.json"))["module"].partition(":")
+        return wrote(z.read(f"py/{home}/__init__.py").decode("utf-8", "replace"), kind)
 
 
 def picture(data: bytes) -> str:

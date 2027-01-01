@@ -5,7 +5,19 @@ import { test } from 'node:test'
 // 检查时不装 eavekit-web，给最小的替身。认不认得由框架那边拿真的再查一遍
 const stub = 'data:text/javascript,' + encodeURIComponent('export const definePlugin = x => x')
 register('data:text/javascript,' + encodeURIComponent(`export const resolve = (name, at, next) => name === 'eavekit-web' ? { url: ${JSON.stringify(stub)}, shortCircuit: true } : next(name, at)`))
-const { createManager, loadPlugins, managerPlugin, newer, ordered, paged, search, updates } = await import('./index.js')
+const { createManager, loadPlugins, managerPlugin, newer, ordered, paged, readSource, search, updates } = await import('./index.js')
+
+test('认得官网给的来源信息，别的不认', () => {
+  const key = 'A'.repeat(43) + '=', one = { name: 'someone', url: 'https://a.example/x', key }
+  assert.deepEqual(readSource(JSON.stringify({ ...one, more: 1 })), one)
+  assert.deepEqual(readSource(JSON.stringify({ format: 1, name: 'notes', source: one })), one)
+  for (const bad of ['', 'x', 'null', '[]', '{}', '"a"', JSON.stringify({ ...one, url: 'http://a.example' }), JSON.stringify({ ...one, key: 'x' }), JSON.stringify({ ...one, name: 'a b' }), JSON.stringify({ name: 'notes', authors: ['a'] })]) assert.equal(readSource(bad), null, bad)
+})
+test('取消信任作者以后，不再提示更新', () => {
+  const have = [{ name: 'n', version: '0.1.0', here: true, source: 'x' }], v = { name: 'n', version: '0.2.0', source: 'x', problems: [], versions: [] }
+  assert.equal(updates(have, [v]).length, 1)
+  assert.equal(updates(have, [{ ...v, trusted: false }]).length, 0)
+})
 
 const fail = (status, message = 'x') => Object.assign(new Error(message), { status })
 

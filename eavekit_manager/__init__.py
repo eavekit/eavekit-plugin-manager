@@ -72,7 +72,7 @@ class Manager(Plugin):
     title = "插件管理"
     tags = ("后台",)
     protocol = "0.1"
-    version = "0.9.3"
+    version = "0.9.4"
     project = "eavekit/eavekit-plugin-manager"
     essential = True
     needs = ("step_up",)
@@ -210,7 +210,7 @@ class Manager(Plugin):
         @api.get("/available")
         def available(me=use):
             """各个来源里有什么、能不能装，各种能力的说法，和 GitHub 走哪条线路。安装的一方定时去看，这里只读它写好的"""
-            nothing = {"at": 0, "plugins": [], "bad": [], "sources": [], "authors": []}
+            nothing = {"at": 0, "plugins": [], "bad": [], "sources": [], "authors": [], "credits": {}}
             road = read(self.store.root / "roads.json", {}) if self.store else {}
             line = {"mirror": road.get("mirror", "auto"), "at": road.get("at", 0), "lines": road.get("lines", []), "can_test": bool(road.get("last"))}
             return {**(read(self.store.root / "available.json", nothing) if self.store else nothing), "github": line, "capabilities": CAPABILITIES}
@@ -224,14 +224,16 @@ class Manager(Plugin):
 
         @api.post("/plan", status_code=202)
         def plan(body: Which, me=change):
-            """想装这一版，`more` 是要一起装的另外几个：先算出要一起动哪些。算好以后 `GET /manager/plan` 的 `id` 就是返回的这个"""
+            """想装这一版，`more` 是要一起装的另外几个：先算出要一起动哪些。作者没信任过的，单子里有 `author`。
+
+            算好以后 `GET /manager/plan` 的 `id` 就是返回的这个"""
             if body.more and body.force:
                 raise HTTPException(422, "强制安装每次只能选择一个插件")
             return {"id": self._free().plan(do="install", off=kit.turned_off(), **body.model_dump())}
 
         @api.post("/link", status_code=202)
         def link(body: Link, me=change):
-            """贴一个 .eave 或 GitHub 发布页的地址：取下来核对签名，再和 `/plan` 一样算单子。作者没登记过的，单子里 `author` 是作者的公钥和指纹"""
+            """贴一个 .eave 或 GitHub 发布页的地址：取下来核对签名，再和 `/plan` 一样算单子"""
             return {"id": self._free().plan(do="link", off=kit.turned_off(), url=body.url)}
 
         def shop(db, me, request, do: str, what: str, name: str, detail: str = "", **more) -> dict:
@@ -239,7 +241,7 @@ class Manager(Plugin):
 
         @api.post("/sources", status_code=202)
         def add_source(body: Shop, request: Request, me=change, db=db_):
-            """加一个来源，顺便登记它的公钥，要刚验证过身份"""
+            """加一个来源，要刚验证过身份。只是能看到里面的插件，作者另外信任"""
             return shop(db, me, request, "source-add", f"添加来源 {body.name}", body.name, f"{body.url}，公钥 {body.key}", url=body.url, key=body.key)
 
         @api.post("/sources/{name}/{turn}", status_code=202)
@@ -255,7 +257,7 @@ class Manager(Plugin):
 
         @api.post("/authors/{mark}/remove", status_code=202)
         def drop_author(mark: Annotated[str, Path_(pattern=r"^[0-9a-f]{4}(-[0-9a-f]{4}){3}$")], request: Request, me=change, db=db_):
-            """不再认这个作者，要刚验证过身份。`mark` 是公钥的指纹。装好的插件不动"""
+            """不再认这个作者，要刚验证过身份。`mark` 是公钥的指纹。装好的插件不动，只是不能再装、再更新"""
             return shop(db, me, request, "author-drop", f"取消信任作者 {mark}", mark, key=mark)
 
         @api.post("/line", status_code=202)

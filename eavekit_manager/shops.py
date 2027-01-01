@@ -1,6 +1,7 @@
 """从哪里装：配置文件里写的来源、在后台加的来源、贴过的链接。只有安装的一方读写，后台只能留条子。
 
-签名是谁的才算数，看两处：配置文件里来源的公钥，和站长在后台用通行密钥登记过的。没登记的一律不装。
+签名是谁的才算数，看两处：内置的和配置文件里来源的公钥，和站长在后台用通行密钥登记过的作者。没登记的一律不装。
+在后台加来源不等于信任它的作者：能看到里面有什么，头一次装时才问。
 """
 
 import base64
@@ -21,13 +22,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from packaging.version import Version
 
 from . import official, shots
-from .bundle import LISTED, MOST, Refused, Source, about, picture, read_index, signed, tags
+from .bundle import LISTED, MOST, Refused, Source, about, authors, picture, read_index, signed, tags
+from .credit import credit
 from .net import SECONDS, fetch_public, split
 from .roads import Roads
 from .store import read, write
 
 log = logging.getLogger("eavekit.installer")
 LINK = "链接"  # 贴链接装的都算从这里来
+HOME = "官网镜像"  # 内置来源在官网上的那份，线路里用的代号，和 GitHub 的线路分开记
+RESERVED = ("官方", "官方来源")  # 别人不能叫这个
+FAR, NEAR = 20, 5  # 官网镜像上，一个文件、一份清单最多等几秒
 CALLED = re.compile(r"[\w.-]{1,40}")
 PACK = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/releases/download/([^/?#\s]+)/([^/?#\s]+\.eave)")
 REPO = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+?)/?(?:releases/?|releases/latest/?|releases/tag/([^/?#\s]+)/?)?")
@@ -39,9 +44,11 @@ UNSIGNED = "插件包没有签名，不能安装。请作者用 eavekit_manager 
 class Stranger(Refused):
     """签名没有错，只是还不认识这个作者。"""
 
-    def __init__(self, why: str, key: str) -> None:
-        super().__init__(why)
-        self.key = key
+    def __init__(self, title: str, key: str, told: Mapping[str, Any], source: str) -> None:
+        """told 是清单或包里的那一行，source 是从哪里来的，给人看。"""
+        super().__init__(f"{title} 的签名有效，但作者尚未受信任（指纹 {mark(key)}）")
+        who = credit(told, "other")
+        self.author = {"key": key, "mark": mark(key), "source": source, "authors": who["authors"], "repository": who["repository"]}  # 不带 kind，旧页面会拿它当弹窗的种类
 
 
 def mark(key: str) -> str:
@@ -79,7 +86,8 @@ class Shops:
         self._asked: dict[str, float] = {}
         if LINK in self.written:
             raise ValueError(f"来源不能叫 {LINK}")
-        self.built_in, self._tired = "", 0.0  # 内置的那个叫什么，没有就是空的；它的第一个地址刚才连不上，歇到什么时候
+        self.built_in = ""  # 内置的那个叫什么，没有就是空的
+        self._tired = {"": 0.0, HOME: 0.0}  # 它的第一个地址和官网镜像，刚才不行的歇到什么时候
         self._key = root / "official.json"  # 官方来源用到第几把公钥
         if built_in and built_in.name not in self.written and built_in.name not in {x["name"] for x in self._told()["added"]}:
             self.built_in = built_in.name
@@ -111,9 +119,9 @@ class Shops:
         return it.called if (it := self.every().get(name)) else name
 
     def live(self) -> dict[str, Source]:
-        """真的能装的：开着，签名的人认识。"""
-        off, known = self._told()["off"], self.trusted()
-        return {n: s for n, s in self.every().items() if n not in off and s.key in known} | {LINK: Source(LINK, f"file://{self.links}", "")}
+        """开着的。签名的人认不认识，装的时候再看。"""
+        off = self._told()["off"]
+        return {n: s for n, s in self.every().items() if n not in off} | {LINK: Source(LINK, f"file://{self.links}", "")}
 
     def getter(self, source: Source, own: Callable[..., bytes], until: float = 0, most: int = MOST) -> Callable[[str], bytes]:
         """until 是到什么时候为止，一个来源再慢，也不能让别的都等着。配置文件里写的照原来的取，可以是文件夹；后台加的只能是外面的网址。"""
@@ -138,34 +146,53 @@ class Shops:
         tried = []
         for way, swap in self._each(source):
             try:
-                out = run(lambda url, swap=swap: get(swap(url)))
-                for x in filter(None, tried):  # 别的线路有，它们没有，才算它们的错
-                    self.roads.failed(x)
+                mine = get if way != HOME else self.getter(source, own, self._soon(FAR, until), most)
+                out = run(lambda url, swap=swap, mine=mine: mine(swap(url)))
+                for x in tried:  # 别的线路有，它们没有，才算它们的错
+                    if x not in self._tired:
+                        self.roads.failed(x)
                 return out
             except (OSError, Refused) as e:
-                if not way:
-                    self._tired = time.monotonic() + 3600
+                if way in self._tired:
+                    self._tired[way] = time.monotonic() + 3600
                 tried.append(way)
                 wrong = wrong or e
         raise wrong or OSError("没有可用线路")
 
     def _each(self, source: Source) -> Iterator[tuple[str, Callable[[str], str]]]:
-        """和 roads.each 一样。内置的先走它自己的网址，代号是空的，不行再走放在 GitHub 上的那份。"""
+        """和 roads.each 一样。内置的先走它自己的网址，代号是空的，不行再走放在 GitHub 上的那份。
+
+        官网镜像排在测速合格的 GitHub 线路后面、不合格的前面：它只作后备，别的都慢或不通时才用。刚出过错的排最后。"""
         if source.name != self.built_in:
             yield from self.roads.each(source.url)
             return
-        if time.monotonic() >= self._tired:
+        now = time.monotonic()
+        if now >= self._tired[""]:
             yield "", lambda url: url
-        for way, swap in self.roads.each(official.BACKUP):
-            yield way, lambda url, swap=swap: swap(_backup(source, url))
+        ways = [(way, lambda url, swap=swap: swap(_backup(source, url))) for way, swap in self.roads.each(official.BACKUP)]
+        if official.MIRROR:
+            good = sum(not self.roads.poor(way) for way, _ in ways) if now >= self._tired[HOME] else len(ways)
+            ways.sort(key=lambda w: self.roads.poor(w[0]))
+            ways.insert(good, (HOME, self._mirror(source)))
+        yield from ways
 
-    def _others(self, source: Source) -> list[Callable[[str], str]]:
-        """直连不行时，清单还能从哪里取。"""
+    @staticmethod
+    def _mirror(source: Source) -> Callable[[str], str]:
+        return lambda url: official.MIRROR + url.removeprefix(source.url)
+
+    @staticmethod
+    def _soon(seconds: float, until: float) -> float:
+        """从现在起最多等这么久，也不超过原来的期限。"""
+        return min(time.monotonic() + seconds, until or float("inf"))
+
+    def _others(self, source: Source) -> list[tuple[Callable[[str], str], float]]:
+        """直连不行时，清单还能从哪里取，各最多等几秒，0 是不另外限。"""
         if self._own(source):
             return []
         if source.name != self.built_in:
-            return self.roads.mirrors(source.url)
-        return [lambda url, swap=swap: swap(_backup(source, url)) for swap in (lambda url: url, *self.roads.mirrors(official.BACKUP))]
+            return [(swap, 0) for swap in self.roads.mirrors(source.url)]
+        ways = [(lambda url, swap=swap: swap(_backup(source, url)), 0) for swap in (lambda url: url, *self.roads.mirrors(official.BACKUP))]
+        return [*ways, *([(self._mirror(source), NEAR)] if official.MIRROR else [])]
 
     def listing(self, source: Source, last: int, own: Callable[..., bytes], until: float = 0) -> dict[str, Any]:
         """来源的清单。内置的用上了后一把公钥，就记下来，以后不再认前面的。"""
@@ -187,9 +214,11 @@ class Shops:
         except Refused as e:
             if not others or not isinstance(e.__cause__, OSError):  # 连上了，是清单自己不对
                 raise
-            wrong, get = e, self.getter(source, own, until)
+            wrong = e
 
-        def one(swap: Callable[[str], str]) -> dict[str, Any] | None:
+        def one(way: tuple[Callable[[str], str], float]) -> dict[str, Any] | None:
+            swap, most = way
+            get = self.getter(source, own, self._soon(most, until) if most else until)
             try:
                 return read_index(source, last, lambda url: get(swap(url)), later)
             except (OSError, Refused):
@@ -202,9 +231,8 @@ class Shops:
         return max(got, key=lambda x: ([source.key, *later].index(x["key"]), x["serial"]))
 
     def authors(self) -> list[dict[str, Any]]:
-        """在后台登记过的作者。used 是还有来源靠他，先去掉来源才能去掉他。"""
-        used = {s.key for s in self.every().values()}
-        return [{"name": who, "mark": mark(k), "used": k in used} for k, who in self._told()["authors"].items()]
+        """在后台信任过的作者，随时能取消。内置的和配置文件里的不在这里。"""
+        return [{"name": who, "mark": mark(k)} for k, who in self._told()["authors"].items()]
 
     def who(self, key: str) -> dict[str, str]:
         """这把公钥登记的是谁。配置文件里的来源，就用来源的名字。"""
@@ -213,11 +241,12 @@ class Shops:
 
     def told(self, bad: Mapping[str, str]) -> list[dict[str, Any]]:
         """给页面看的。bad 是这次没看成的和为什么。"""
-        off, seen, out = self._told()["off"], read(self.root / "seen.json", {}), []
+        off, seen, known, out = self._told()["off"], read(self.root / "seen.json", {}), self.trusted(), []
         for n, s in self.every().items():
             state = "off" if n in off else "bad" if n in bad else "ok"
             url = s.url if s.url.startswith("https://") else ""  # 服务器上的文件夹在哪，不用给页面看
-            out.append({"name": n, "title": s.called, "url": url, "written": n in self.written, "mark": mark(s.key), "state": state, "why": bad.get(n, ""), "at": seen.get(n, 0)})
+            out.append({"name": n, "title": s.called, "url": url, "written": n in self.written, "mark": mark(s.key), "state": state, "why": bad.get(n, ""), "at": seen.get(n, 0),
+                        "trusted": s.key in known})
         return out
 
     def saw(self, names: Collection[str]) -> None:
@@ -227,6 +256,8 @@ class Shops:
     def change(self, do: str, name: str, url: str = "", key: str = "") -> None:
         """加、停、开、去掉一个来源，或者登记、去掉一个作者。去掉作者时 key 是他的指纹。"""
         told, every = self._told(), self.every()
+        if do in ("source-add", "author-add") and name in RESERVED:
+            raise Refused(f"名称不能使用“{name}”")
         if do == "source-add":
             split(url)
             url = url.rstrip("/")
@@ -238,16 +269,12 @@ class Shops:
             if len(told["added"]) >= MANY:
                 raise Refused(f"最多添加 {MANY} 个来源")
             told["added"].append({"name": name, "url": url, "key": key})
-            if key not in self.trusted():
-                told["authors"][key] = name
         elif do == "author-add":
             if key not in self.trusted():
                 told["authors"][key] = name
         elif do == "author-drop":
-            if key not in (theirs := {x["mark"]: x["used"] for x in self.authors()}):
+            if key not in {x["mark"] for x in self.authors()}:
                 raise Refused("未信任此作者")
-            if theirs[key]:
-                raise Refused("仍有来源使用此作者的签名，请先移除该来源")
             told["authors"] = {k: who for k, who in told["authors"].items() if mark(k) != key}
         elif name not in every:
             raise Refused(f"来源 {name} 不存在")
@@ -337,7 +364,7 @@ class Shops:
             return only
         told, key = about(data), signed(data, sign)
         if key not in self.trusted():
-            raise Stranger(f"{told['title']} {told['version']} 的签名有效，但作者尚未受信任（指纹 {mark(key)}）", key)
+            raise Stranger(f"{told['title']} {told['version']}", key, {**told, "authors": authors(data)}, url)
         if only and (told["name"], key) != (only["name"], only["by"]):
             raise Refused(f"{only['title']} 的新版本更换了名称或作者，已忽略")
         mine = (have or {}).get(told["name"], {})
@@ -345,7 +372,7 @@ class Shops:
             raise Refused(f"已安装的 {told['title']} 由 {self.who(mine.get('by', ''))['name'] or '其他作者'} 签名，此插件包由 {self.who(key)['name']} 签名，如需更换请先卸载")
         digest = hashlib.sha256(data).hexdigest()
         row: dict[str, Any] = {k: told[k] for k in sorted(LISTED)}
-        row |= {"tags": tags(data), "icon": picture(data), "shots": list(shown := shots.inside(data))}
+        row |= {"tags": tags(data), "icon": picture(data), "shots": list(shown := shots.inside(data)), "authors": authors(data)}
         row |= { "file": f"{told['name']}-{told['version']}-{digest[:12]}.eave", "sha256": digest}
         self.links.mkdir(exist_ok=True)
         for name, it in {**shown, row["file"]: data}.items():
@@ -363,7 +390,10 @@ class Shops:
     def renew(self, installed: Mapping[str, Mapping[str, Any]]) -> list[str]:
         """贴 GitHub 装的去看有没有新版。没装的、旧的过一天就清掉。返回没看成的。"""
         bad, mine = [], {n: x for n, x in installed.items() if x.get("source") == LINK}
+        known = self.trusted()
         for n, x in mine.items():
+            if x.get("by") not in known:  # 取消信任了，不再看新版
+                continue
             row = next((r for r in self._rows() if (r["name"], r["version"], r["by"]) == (n, x["version"], x.get("by"))), None)
             if not row or not row["home"] or time.time() - self._asked.get(n, 0) < 600:
                 continue  # GitHub 一小时只让问 60 次
