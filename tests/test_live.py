@@ -1,13 +1,17 @@
 """开关马上生效，和管理接口的权限。"""
 
 import json
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 from eavekit import KitError, Plugin, testing
-from fastapi import APIRouter, FastAPI
+from eavekit.tables import on_sqlite
+from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from eavekit_manager import LiveKit, Manager
 from eavekit_manager.child import no_room
@@ -79,7 +83,7 @@ def client(full):
 def test_switch_works_at_once(full, client, shelf, host):
     assert client.get("/api/shelf").json() == 3 and full.service("shelf.count") == 3
     r = client.post("/api/manager/shelf/off")
-    assert r.status_code == 409 and "reader" in r.json()["detail"]
+    assert r.status_code == 409 and r.json()["detail"] == "读者 依赖此插件，也会被一起停用，请确认后再停用"
     assert client.post("/api/manager/reader/off").json() == {"ok": True}
     assert client.post("/api/manager/shelf/off").json() == {"ok": True}
     assert client.get("/api/shelf").status_code == 503 and full.service("shelf.count") is None and not full.has("shelf.count")
@@ -88,10 +92,154 @@ def test_switch_works_at_once(full, client, shelf, host):
         full.emit("site.said")
         full.emit("file.purged", db, None)  # 清理类的照样处理
     assert shelf.did == ["start", "stop", "heard"]
-    assert client.post("/api/manager/reader/on").status_code == 409  # 它要用的还关着
+    assert client.post("/api/manager/reader/on").json()["detail"] == "此插件依赖 书架，请先启用"
     client.post("/api/manager/shelf/on")
     assert client.get("/api/shelf").json() == 3 and shelf.did[-1] == "start"
     assert [a[1:3] for a in host.audits] == [("plugin.off", "reader"), ("plugin.off", "shelf"), ("plugin.on", "shelf")]
+
+
+class Club(Plugin):
+    """依赖读者，读者又依赖书架。"""
+
+    name, title, protocol, version = "club", "书友会", "0.1", "0.1.0"
+    project, depends = "x/club", ("x/reader",)
+
+    def __init__(self, did):
+        self.did = did
+
+    def start(self):
+        self.did.append("club start")
+
+    def stop(self):
+        self.did.append("club stop")
+
+
+class Listed(Reader):
+    project = "x/reader"
+
+
+@pytest.fixture
+def chain(host, shelf):
+    kit = LiveKit(host, [Manager(), Club(shelf.did), Listed(), shelf])
+    kit.keep = 0
+    kit.prepare()
+    kit.start()
+    yield kit
+    kit.stop()
+
+
+@pytest.fixture
+def chained(chain):
+    app = FastAPI()
+    app.include_router(chain.router())
+    return TestClient(app, headers={"x-can": "manager:use"})
+
+
+def _rows(client):
+    return {p["name"]: p for p in client.get("/manager").json()["plugins"]}
+
+
+def test_those_leaning_on_it_go_off_together_once_confirmed(chain, chained, host, shelf):
+    """依赖算到底；没确认、确认的不全，什么都不动。"""
+    rows = _rows(chained)
+    assert sorted(rows["shelf"]["along"]) == ["club", "reader"] and rows["shelf"]["users"] == ["reader"] and rows["shelf"]["keeps"] == []
+    assert rows["reader"]["along"] == ["club"] and rows["club"]["along"] == []
+    for body in (None, {}, {"also": ["reader"]}, {"also": ["club", "reader", "manager"]}):
+        r = chained.post("/manager/shelf/off", json=body)
+        assert r.status_code == 409 and "读者" in r.json()["detail"] and "书友会" in r.json()["detail"]
+    assert all(chain.is_on(n) for n in ("shelf", "reader", "club")) and host.audits == []
+    shelf.did.clear()
+    assert chained.post("/manager/shelf/off", json={"also": ["club", "reader", "club"]}).status_code == 200
+    assert not any(chain.is_on(n) for n in ("shelf", "reader", "club")) and shelf.did == ["club stop", "stop"]  # 先停依赖别人的
+    assert [a[1:4] for a in host.audits] == [
+        ("plugin.off", "shelf", "一起停用 club、reader"), ("plugin.off", "club", "依赖 shelf，一起停用"), ("plugin.off", "reader", "依赖 shelf，一起停用")]
+    assert all(p["along"] == [] for p in _rows(chained).values())
+
+
+def test_what_was_confirmed_must_still_be_true(chain, chained, host):
+    """看过以后，别人停了或者又打开了依赖它的：不照旧的做。"""
+    chained.post("/manager/club/off")
+    r = chained.post("/manager/shelf/off", json={"also": ["club", "reader"]})
+    assert r.status_code == 409 and r.json()["detail"] == "读者 依赖此插件，也会被一起停用，依赖情况已变化，请重新确认" and chain.is_on("shelf")
+    chained.post("/manager/club/on")
+    assert chained.post("/manager/shelf/off", json={"also": ["reader"]}).status_code == 409 and chain.is_on("reader")
+    chained.post("/manager/reader/off", json={"also": ["club"]})
+    assert chained.post("/manager/shelf/off", json={"also": ["club", "reader"]}).json()["detail"] == "依赖情况已变化，请重新确认"
+    assert chained.post("/manager/shelf/off").status_code == 200
+
+
+def test_another_process_changed_it_just_now(chain, chained, host):
+    """这个进程还没看到别人刚改的，真正动手时照库里的核对。"""
+    chained.post("/manager/club/off")
+    chain.keep = 1e9
+    with host.session() as db:
+        chain._put(db, "club", True)
+        db.commit()
+    assert not chain.is_on("club")
+    with host.session() as db, pytest.raises(HTTPException) as e:
+        chain.switch(db, "shelf", False, ["reader"])
+    assert e.value.status_code == 409 and "书友会" in e.value.detail
+
+
+def test_two_people_at_the_same_moment(chain, chained, host):
+    """一个正在打开依赖它的，还没提交；另一个来停它，要等前一个做完再核对，不会留下开着、依赖却停用了的。"""
+    chained.post("/manager/club/off")
+    got, apart = [], on_sqlite(create_engine(host.engine().url))  # 测试的站点只有一条连接，另一个人要用自己的
+
+    def other():
+        with Session(apart) as db:
+            try:
+                chain.switch(db, "shelf", False, ["reader"])
+                db.commit()
+                got.append(200)
+            except HTTPException as e:
+                got.append(e.status_code)
+
+    with host.session() as db:
+        chain.switch(db, "club", True)
+        late = threading.Thread(target=other)
+        late.start()
+        late.join(0.5)
+        assert got == []  # 等着
+        db.commit()
+    late.join(10)
+    apart.dispose()
+    chain.refresh()
+    assert got == [409] and chain.is_on("shelf") and chain.is_on("club")
+
+
+def test_confirming_comes_before_the_passkey_and_names_everyone(chained, host, monkeypatch):
+    said = []
+    monkeypatch.setattr(host, "step_up", lambda db, request, user, what: said.append(what))
+    assert chained.post("/manager/shelf/off").status_code == 409 and said == []
+    assert chained.post("/manager/shelf/off", json={"also": ["reader", "club"]}).status_code == 200 and said == ["停用插件 shelf、club、reader"]
+
+
+def test_what_a_fixed_one_leans_on_cannot_go_off(host, shelf):
+    """隔着一层也不行，确认了也不行。"""
+    class Vital(Club):
+        essential = True
+
+    for plugins in ([Manager(fixed=("club",)), Club([]), Listed(), shelf], [Manager(), Vital([]), Listed(), shelf]):
+        kit = LiveKit(host, plugins)
+        kit.prepare()
+        app = FastAPI()
+        app.include_router(kit.router())
+        c = TestClient(app, headers={"x-can": "manager:use"})
+        assert _rows(c)["shelf"]["keeps"] == ["club"]
+        for body in (None, {"also": ["club", "reader"]}):
+            r = c.post("/manager/shelf/off", json=body)
+            assert r.status_code == 422 and "书友会 依赖此插件，且为后台必需" in r.json()["detail"] and kit.is_on("shelf")
+
+
+def test_installing_wakes_a_whole_chain(chain, chained, host):
+    """一起停用过的，安装时要用到：被依赖的先打开，不会卡在先后上。"""
+    chained.post("/manager/shelf/off", json={"also": ["club", "reader"]})
+    mine = next(p for p in chain.plugins if p.name == "manager")
+    mine._free = lambda: SimpleNamespace(ask=lambda **_: "n1")
+    with host.session() as db:
+        assert mine._ask(db, None, None, "plugin.install", "", "", ["club", "reader", "shelf"], name="x") == {"id": "n1"}
+    assert all(chain.is_on(n) for n in ("shelf", "reader", "club"))
 
 
 def test_switches_survive_a_restart_and_reach_other_processes(full, client, host, shelf):

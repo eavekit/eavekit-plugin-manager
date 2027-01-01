@@ -28,6 +28,17 @@ test('不肯验证就不装，别的错直接抛', async () => {
   await assert.rejects(no(428), { status: 428 })
   await assert.rejects(no(409), { status: 409 })
 })
+test('停用时带上确认过要一起停的，启用和没有别的时不带', async () => {
+  const asked = [], says = []
+  let verified = false
+  const api = { post: async (path, body) => { if (!verified) throw fail(428); asked.push([path, body]) } }
+  const manager = createManager({ api, verify: async what => { says.push(what); return (verified = true) } })
+  await manager.turn('mail', false, '邮件、便签', ['notes'])
+  await manager.turn('notes', false, '便签')
+  await manager.turn('mail', true, '邮件', ['notes'])
+  assert.deepEqual(says, ['停用 邮件、便签'])
+  assert.deepEqual(asked, [['/manager/mail/off', { also: ['notes'] }], ['/manager/notes/off', undefined], ['/manager/mail/on', undefined]])
+})
 test('一个页面坏了不影响别的', async () => {
   const host = { api: { get: async () => ({ plugins: [{ name: 'a', title: '甲', web: '/m/a.js' }, { name: 'b', title: '乙', web: '/m/b.js' }, { name: 'c', title: '丙', web: '' }] }) } }
   const got = await loadPlugins(host, { base: '/api', load: async url => { if (url === '/api/m/a.js') throw new Error('坏的'); return { default: h => ({ name: 'b', same: h === host }) } } })
