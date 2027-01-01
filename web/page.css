@@ -96,9 +96,10 @@
 .eave-manager .eave-top { display: flex; align-items: center; gap: 8px } .eave-manager .eave-top strong { flex: 1; font-size: 1.1em } .eave-manager .eave-top .eave-icon { width: 22px; height: 22px }
 @container (min-width: 601px) { .eave-manager .plain .eave-top .eave-icon { display: none } }
 @container (max-width: 600px) { .eave-manager .plain .eave-cover { display: none } .eave-manager .plain { grid-template-rows: auto 1fr auto; padding-top: 12px !important } }
-.eave-manager .eave-brief { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+.eave-manager .eave-brief { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; align-self: start }
 .eave-manager .eave-detail { display: grid; gap: 16px; justify-items: start; margin-top: 16px; scroll-margin-top: 16px } .eave-manager .eave-detail:focus { outline: 0 } .eave-manager .eave-detail > * { max-width: 100%; box-sizing: border-box }
 .eave-manager .eave-detail header { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; width: 100% } .eave-manager .eave-detail header .eave-icon { width: 48px; height: 48px }
+@container (max-width: 600px) { .eave-manager .eave-detail header { align-items: start } .eave-manager .eave-detail header .eave-what { flex-basis: calc(100% - 62px) } .eave-manager .eave-detail header .eave-busy { padding-left: 62px } }
 .eave-manager .eave-detail h2 { margin: 0; font-size: 1.4em } .eave-manager .eave-detail h3 { margin: 12px 0 0 } .eave-manager .eave-detail .eave-news { margin: 0 }
 .eave-manager .eave-shots { display: flex; gap: 12px; width: 100%; overflow-x: auto; scroll-snap-type: x proximity } .eave-manager .eave-shots img { flex: none; height: min(320px, 56vw); border: 1px solid var(--edge); scroll-snap-align: start }
 .eave-manager dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0 } .eave-manager dt { color: var(--soft, inherit) } .eave-manager dd { margin: 0; overflow-wrap: anywhere } .eave-manager dd li { padding: 0 0 4px; border: 0 }

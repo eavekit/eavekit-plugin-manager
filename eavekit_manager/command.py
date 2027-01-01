@@ -11,12 +11,13 @@ from typing import Any, NamedTuple
 
 from .bundle import NAME, Refused
 from .net import Missing, split
+from .text import T, reason
 
 OURS = "eavekit"
 SHORT = "eavekit-plugin-"
 FILE = "eavekit-plugin.json"
 MOST = 64 * 1024
-SAYS = "无法识别。请输入 eavekit install 插件名、eavekit install 作者名/仓库名，或 https 链接"
+SAYS = T("command.unknown")
 HEAD = re.compile(r"eavekit\s+install\s+", re.I)
 WHAT = re.compile(r"(?P<link>https://(?:www\.)?github\.com/)?(?:(?P<owner>[a-z0-9](?:-?[a-z0-9]){0,38})/)?(?P<repo>[a-z0-9_.-]{1,100}?)(?:\.git)?/?"
                   r"(?:@v?(?P<version>\d{1,6}\.\d{1,6}\.\d{1,6}))?", re.I | re.A)
@@ -78,10 +79,10 @@ def look(get: Callable[..., bytes], want: Wanted) -> dict[str, Any] | None:
                 get(f"https://api.github.com/repos/{home}", {"accept": "application/vnd.github+json"}, 1024 * 1024, 15)
             except Missing:
                 continue
-            raise Refused(f"仓库 {home} 中没有 {FILE}，不能用命令安装，请向作者确认")
+            raise Refused(T("command.no_file", repo=home, file=FILE))
     except OSError as e:
-        raise Refused(f"无法连接 GitHub：{e}。请稍后重试，或在“来源”中手动添加此作者的来源") from e
-    raise Refused(f"没有找到仓库 {' 或 '.join(homes)}，请检查是否写错，或仓库是否公开")
+        raise Refused(T("command.offline", why=reason(e))) from e
+    raise Refused(T("command.no_repo", first=homes[0], second=homes[-1], two=len(homes) > 1))
 
 
 def _read(data: bytes, home: str) -> dict[str, Any]:
@@ -92,13 +93,13 @@ def _read(data: bytes, home: str) -> dict[str, Any]:
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         fine = False
     if not fine:
-        raise Refused(f"仓库 {home} 的 {FILE} 格式不正确，请联系作者")
+        raise Refused(T("command.bad_file", repo=home, file=FILE))
     if project.lower() != f"https://github.com/{home}".lower():
-        raise Refused(f"仓库 {home} 的 {FILE} 写的是其他仓库，不能安装")
+        raise Refused(T("command.other_repo", repo=home, file=FILE))
     if source is None:
-        raise Refused(f"{project.removeprefix('https://github.com/')} 没有提供安装来源，不能安装")
+        raise Refused(T("command.no_source", repo=project.removeprefix("https://github.com/")))
     shape = {"name": CALLED, "url": re.compile(r"https://\S{1,500}"), "key": KEY}
     if not isinstance(source, dict) or not all(isinstance(source.get(k), str) and how.fullmatch(source[k]) for k, how in shape.items()) or set("?#") & set(source["url"]):
-        raise Refused(f"仓库 {home} 的 {FILE} 中，安装来源格式不正确，请联系作者")
+        raise Refused(T("command.bad_source", repo=home, file=FILE))
     split(source["url"])
     return {"name": name, "project": project.removeprefix("https://github.com/"), "source": {"name": source["name"], "url": source["url"].rstrip("/"), "key": source["key"]}}

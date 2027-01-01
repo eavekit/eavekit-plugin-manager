@@ -169,10 +169,11 @@ import { createPage } from 'eavekit-manager-web/page.js'
 
 const page = createPage(host, { base: '/api', changed: reload })   // host.verify(操作) 请用户验证身份，成功时返回真
 const { plugins, failed } = await loadPlugins(host, { base: '/api', check: checkPlugin })
-const kit = createKit({ host, plugins: [managerPlugin({ blocks: [{ id: 'all', path: '/plugins', title: '插件', component: page, fits: ['page'] }] }), ...plugins] })
+const kit = createKit({ host, plugins: [managerPlugin({ blocks: [{ id: 'all', path: '/plugins', title: '插件', label: () => host.lang === 'en' ? 'Plugins' : '插件', component: page, fits: ['page'] }] }), ...plugins] })
 ```
 
-- 站点需要用 import map 提供 `vue` 和 `eavekit-web` 的地址，内容安全策略用哈希放行，无需允许内联脚本。
+- 站点需要用 import map 提供 `vue`、`eavekit-web` 和 `eavekit-web/i18n.js` 的地址，内容安全策略用哈希放行，无需允许内联脚本。
+- 界面支持简体中文和英文，跟随 `host.lang`。站点开启英文时，在 `Host.languages` 中写上 `en`，并让前端的每个请求带上 `Accept-Language`。不设置时显示中文。切换语言后页面自动重新读取。插件的更新内容只有中文。
 - `base` 是站点给接口加的前缀，没有则不写，两处要相同。
 - 截图放在其他位置时，给 `createPage` 传入 `shot: 名字 => 地址`。
 - 站点有插件设置表单时，传入 `settable: 名字 => 真假`（是否有可查看的设置，每次渲染页面都会调用）和 `settings: 名字 => {}`（打开表单），两项都传入才显示“设置”按钮。安装和卸载后先调用 `changed`，在其中重新获取设置。
@@ -326,7 +327,7 @@ python -m eavekit_manager shelf shelf.txt plugins/ ~/.config/eave.key
 
 ## 升级记录
 
-### 0.9.5
+### 0.9.6
 
 各版本的更新内容、升级方法和能否回退，见 [CHANGELOG.md](CHANGELOG.md)。
 

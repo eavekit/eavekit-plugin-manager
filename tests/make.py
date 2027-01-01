@@ -154,11 +154,11 @@ def framework(folder: Path, version: str, spoil: str = "") -> tuple[Path, Path]:
     home, info = Path(eavekit.__file__).parent, f"eavekit-{version}+eave.dist-info"
     file, notes = folder / f"eavekit-{version}+eave-py3-none-any.whl", folder / "CHANGELOG.md"
     with zipfile.ZipFile(file, "w") as z:
-        for p in sorted(home.glob("*.*")):
+        for p in sorted(x for x in home.rglob("*.*") if x.is_file() and "__pycache__" not in x.parts):
             text = p.read_text("utf-8")
             if p.name == "protocol.py":
                 text = text.replace(f'VERSION = "{eavekit.VERSION}"', f'VERSION = "{version}"') + spoil
-            z.writestr(f"eavekit/{p.name}", text)
+            z.writestr(f"eavekit/{p.relative_to(home).as_posix()}", text)
         z.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: eavekit\nVersion: {version}+eave\nSummary: 接插件的薄框架\n"
                    "Requires-Python: >=3.12\nRequires-Dist: fastapi>=0.115\n\n# 屋檐\n")
     notes.write_text(f"框架 {version}：跑得更快。\n", "utf-8")

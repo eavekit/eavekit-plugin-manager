@@ -7,4 +7,5 @@ build/
 dist/
 examples/vue.js
 examples/eavekit-web.js
+examples/i18n.js
 example-data/

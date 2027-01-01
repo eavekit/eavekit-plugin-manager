@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from urllib.parse import urljoin, urlsplit
 
 from .bundle import MOST, Inside, Refused
+from .text import T
 
 SECONDS, HOPS = 60, 3
 
@@ -52,7 +53,7 @@ def split(url: str) -> tuple[str, str]:
     except ValueError:
         fine = False
     if not fine or not url.isascii() or any(c.isspace() or ord(c) < 32 for c in url) or len(url) > 2000:
-        raise Refused("链接需以 https:// 开头，不能包含端口、账号和空格")
+        raise Refused(T("net.link"))
     return it.hostname, (it.path or "/") + (f"?{it.query}" if it.query else "")
 
 
@@ -65,9 +66,9 @@ class _Line(http.client.HTTPSConnection):
         try:
             found = [x[4][0] for x in socket.getaddrinfo(self.host, 443, type=socket.SOCK_STREAM)]
         except (OSError, UnicodeError) as e:
-            raise OSError(f"无法解析 {self.host}") from e
+            raise OSError(T("net.unknown", host=self.host)) from e
         if not found or not all(map(is_public, found)):
-            raise Inside(f"{self.host} 位于内网，禁止连接")
+            raise Inside(T("net.inside", host=self.host))
         wrong: OSError | None = None
         for ip in found[:3]:
             try:
@@ -76,12 +77,12 @@ class _Line(http.client.HTTPSConnection):
             except OSError as e:
                 wrong = e
         else:
-            raise wrong or OSError("连接失败")
+            raise wrong or OSError(T("net.failed"))
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host, do_handshake_on_connect=False)
         self.kept = self.sock  # 对方说完就断的，读到一半 http.client 会把 self.sock 清空
         if time.monotonic() >= self.until:  # 解析和连接时已经到点，那时还没有东西可断
             self.cut()
-            raise OSError(f"{self.host} 响应超时")
+            raise OSError(T("net.slow", host=self.host))
         self.sock.settimeout(self.timeout)
         self.sock.do_handshake()
 
@@ -113,11 +114,11 @@ def _open(url: str, headers: Mapping[str, str] | None, until: float) -> Iterator
             yield r, host
             return
         except http.client.HTTPException as e:
-            raise OSError(f"下载不完整：{type(e).__name__}") from e
+            raise OSError(T("net.cut", what=type(e).__name__)) from e
         finally:
             late.cancel()
             line.close()
-    raise Refused("重定向次数过多")
+    raise Refused(T("net.hops"))
 
 
 def fetch_public(url: str, headers: Mapping[str, str] | None = None, most: int = MOST, seconds: float | None = None, least: tuple[int, int] | None = None) -> bytes:
@@ -125,23 +126,23 @@ def fetch_public(url: str, headers: Mapping[str, str] | None = None, most: int =
     until = time.monotonic() + (seconds or SECONDS)
     with _open(url, headers, until) as (r, host):
         if r.status != 200:
-            raise (Missing if r.status == 404 else OSError)(f"{host} 返回 {r.status}")
+            raise (Missing if r.status == 404 else OSError)(T("net.status", host=host, status=r.status))
         data, began, had = bytearray(), time.monotonic(), 0
         while piece := r.read1(65536):
             data += piece
             if len(data) > most:
-                raise Refused("文件过大")
+                raise Refused(T("net.large"))
             now = time.monotonic()
             if now >= until:
                 break
             if least and now - began >= least[1]:
                 if (rate := (len(data) - had) / (now - began)) < least[0]:
-                    raise Slow(f"{host} 响应超时", rate)
+                    raise Slow(T("net.slow", host=host), rate)
                 began, had = now, len(data)
         if time.monotonic() >= until:
-            raise OSError(f"{host} 响应超时")
+            raise OSError(T("net.slow", host=host))
         if r.length:
-            raise OSError("下载不完整")
+            raise OSError(T("net.part"))
         return bytes(data)
 
 

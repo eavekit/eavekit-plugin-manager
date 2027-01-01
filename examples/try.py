@@ -22,9 +22,9 @@ from eavekit_manager.store import Store  # noqa: E402
 VUE = "https://cdn.jsdelivr.net/npm/vue@3.5.25/dist/vue.esm-browser.prod.js"
 
 
-def framework_web() -> bytes:
+def framework_web(name: str = "index.js") -> bytes:
     with tarfile.open(next((HERE.parent / "vendor").glob("eavekit-web-*.tgz"))) as t:
-        return t.extractfile("package/index.js").read()
+        return t.extractfile(f"package/{name}").read()
 
 
 def main() -> None:
@@ -48,7 +48,8 @@ def main() -> None:
         shop.put_framework("0.1.99")
         (root / "sources.toml").write_text(f'[[source]]\nname = "main"\nurl = "{shop.source.url}"\nkey = "{shop.source.key}"\n')
         env = {**os.environ, "EXAMPLE_DATA": str(root / "data"), "PYTHONPATH": str(HERE)}
-        for name, key, get in (("vue.js", "EXAMPLE_VUE", lambda: urllib.request.urlopen(VUE, timeout=60).read()), ("eavekit-web.js", "EXAMPLE_WEB", framework_web)):
+        for name, key, get in (("vue.js", "EXAMPLE_VUE", lambda: urllib.request.urlopen(VUE, timeout=60).read()), ("eavekit-web.js", "EXAMPLE_WEB", framework_web),
+                               ("i18n.js", "EXAMPLE_I18N", lambda: framework_web("i18n.js"))):
             if key not in env and not (HERE / name).is_file():
                 (HERE / name).write_bytes(get())
         print(f"打开 http://127.0.0.1:{port} ，按 Ctrl+C 关掉")
