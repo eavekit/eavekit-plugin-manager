@@ -337,7 +337,7 @@ For what changed in each version, how to upgrade and whether you can roll back, 
 
 ## Development
 
-`eavekit_manager/lines.py`, `lines.json` and `tests/lines_cases.json` are copied from `tools/` in the Downloads plugin, so don't change them here. `known.json` has the English text for official plugins and tags, taken from `words.toml` and `tags.toml` in awesome-eavekit, and is used when the official source isn't connected. Before a release, update `lines.json` to the latest version: `python eavekit_manager/lines.py --from ROUTE_LIST_URL eavekit_manager/lines.json`.
+`eavekit_manager/lines.py`, `lines.json` and `tests/lines_cases.json` are copied from `tools/` in the Downloads plugin, so don't change them here. `known.json` has the English text for official plugins and tags, taken from `words.toml` and `tags.toml` in awesome-eavekit, and is used when the official source isn't connected. When awesome-eavekit adds a plugin or changes wording, update `known.json` too, and check it before a release. Before a release, update `lines.json` to the latest version: `python eavekit_manager/lines.py --from ROUTE_LIST_URL eavekit_manager/lines.json`.
 
 ```bash
 pip install vendor/*.whl

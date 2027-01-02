@@ -335,7 +335,7 @@ python -m eavekit_manager shelf shelf.txt plugins/ ~/.config/eave.key
 
 ## 开发
 
-`eavekit_manager/lines.py`、`lines.json` 和 `tests/lines_cases.json` 复制自“软件下载”插件的 `tools/`，请勿在这里修改。`known.json` 是官方插件和标签的英文，内容取自 awesome-eavekit 的 `words.toml` 和 `tags.toml`，没有连接官方来源时使用。发版前将 `lines.json` 更新为最新版本：`python eavekit_manager/lines.py --from 线路清单的网址 eavekit_manager/lines.json`。
+`eavekit_manager/lines.py`、`lines.json` 和 `tests/lines_cases.json` 复制自“软件下载”插件的 `tools/`，请勿在这里修改。`known.json` 是官方插件和标签的英文，内容取自 awesome-eavekit 的 `words.toml` 和 `tags.toml`，没有连接官方来源时使用。awesome-eavekit 增加插件或修改用词后，要同步修改 `known.json`，发版前核对一遍。发版前将 `lines.json` 更新为最新版本：`python eavekit_manager/lines.py --from 线路清单的网址 eavekit_manager/lines.json`。
 
 ```bash
 pip install vendor/*.whl
