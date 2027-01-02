@@ -61,6 +61,7 @@ def test_languages_come_from_both_halves(shop):
     both = {"en": en, "zh-CN": zh, "ja": en}
     assert spoken(both, both) == ["zh-CN", "en", "ja"] and spoken({"zh-CN": zh}, both) == ["zh-CN"]
     assert spoken({**both, "en": half}, {"zh-CN": zh, "en": en}) == ["zh-CN"] == spoken({**both, "en": b"["}, {"zh-CN": zh, "en": en, "x_y": en})
+    assert spoken(both, {"zh-CN": b"{}", "en": b"{}", "ja": b"[]"}) == ["zh-CN", "en"]  # 前端没有文字
     assert spoken({}, {}) == spoken(both, {}) == spoken({}, both) == spoken({"en": en}, {"en": en}) == spoken({"zh-CN": b"[]"}, both) == []
     put = remake(data, add={f"{top}/locales/{k}.json": x for top in ("py/eavekit_notes", "web") for k, x in both.items()}, told={"version": "0.2.0"})
     (shop.folder / "notes-0.2.0.eave").write_bytes(put)

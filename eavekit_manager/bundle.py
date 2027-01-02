@@ -284,7 +284,7 @@ def authors(data: bytes) -> list[str]:
 def languages(data: bytes) -> list[str]:
     """界面支持的语言，about 查过的包才能交进来。和标签一样只写进清单。
 
-    前端和后端都有这种语言的文件，而且中文有的每一条它都有，才算。没有语言文件的、包里没有前端的，说不准，是空的。"""
+    前端和后端都有这种语言的文件，而且中文有的每一条它都有，才算。文件是空的 {} 表示这一边没有文字。没有语言文件的、包里没有前端的，说不准，是空的。"""
     def half(top: str) -> set[str]:
         keys = {}
         for n in z.namelist():
@@ -293,9 +293,10 @@ def languages(data: bytes) -> list[str]:
                     told = json.loads(z.read(n))
                 except (ValueError, RecursionError):
                     continue
-                keys[got[1]] = {k for k, v in told.items() if isinstance(v, str) and v.strip()} if isinstance(told, dict) else set()
+                if isinstance(told, dict):
+                    keys[got[1]] = {k for k, v in told.items() if isinstance(v, str) and v.strip()}
         source = keys.get(i18n.SOURCE)
-        return {t for t, have in keys.items() if source <= have} if source else set()
+        return {t for t, have in keys.items() if source <= have} if source is not None else set()
 
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         home = json.loads(z.read("plugin.json"))["module"].partition(":")[0]
