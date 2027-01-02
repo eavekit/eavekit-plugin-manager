@@ -1,0 +1,42 @@
+{
+  "tags": {
+    "内容": {"en": "Content"},
+    "网站": {"en": "Website"},
+    "文件": {"en": "Files"},
+    "工具": {"en": "Tools"},
+    "通知": {"en": "Notifications"},
+    "安全": {"en": "Security"},
+    "数据": {"en": "Data"},
+    "运维": {"en": "Operations"},
+    "后台": {"en": "Admin panel"},
+    "登录": {"en": "Login"},
+    "用户": {"en": "Users"},
+    "访客": {"en": "Visitors"},
+    "统计": {"en": "Analytics"}
+  },
+  "plugins": {
+    "eavekit/eavekit-plugin-safety": {"zh-CN": {"keywords": ["防护", "限频", "封禁", "拉黑", "加密", "审计", "操作记录", "防火墙"]}, "en": {"title": "Safeguards", "about": "Encryption, rate limiting, blocking, and a tamper-evident activity log", "keywords": ["security", "safety", "protection", "ban", "firewall", "audit log", "admin"]}},
+    "eavekit/eavekit-plugin-login": {"zh-CN": {"keywords": ["登陆", "账号", "用户", "通行密钥", "指纹", "验证码", "两步验证"]}, "en": {"title": "Login", "about": "Passwordless login for the admin panel, with passkeys, one-time codes, and multiple users", "keywords": ["log in", "sign in", "auth", "authentication", "account", "2fa", "totp", "webauthn", "security"]}},
+    "eavekit/eavekit-plugin-backup": {"zh-CN": {"keywords": ["备份", "恢复", "还原", "异地", "灾备"]}, "en": {"title": "Backup", "about": "Encrypted daily backups with regular restore drills and off-site copies", "keywords": ["back up", "recovery", "snapshot", "data", "security"]}},
+    "eavekit/eavekit-plugin-mail": {"zh-CN": {"keywords": ["邮箱", "电子邮件", "发信", "通知"]}, "en": {"title": "Mail", "about": "Sends email for other plugins and retries automatically on failure", "keywords": ["e-mail", "smtp", "notifications"]}},
+    "eavekit/eavekit-plugin-alerts": {"zh-CN": {"keywords": ["报警", "监控", "提醒", "宕机", "异常"]}, "en": {"title": "Alerts", "about": "Watches your site for problems, reminds you daily until they are fixed, and tells you when it recovers", "keywords": ["monitoring", "uptime", "downtime", "notifications", "warning", "admin"]}},
+    "eavekit/eavekit-plugin-comments": {"zh-CN": {"keywords": ["留言", "回复", "审核", "讨论"]}, "en": {"title": "Comments", "about": "Site comments with moderation, replies, blocking, and visitor login", "keywords": ["discussion", "feedback", "guestbook", "website"]}},
+    "eavekit/eavekit-plugin-publish": {"zh-CN": {"keywords": ["提交", "推送", "同步"]}, "en": {"title": "Publish", "about": "Commits published content to GitHub and retries automatically on failure", "keywords": ["git", "push", "sync", "content", "website"]}},
+    "eavekit/eavekit-plugin-writing": {"zh-CN": {"keywords": ["文章", "博客", "编辑器", "草稿", "写文章"]}, "en": {"title": "Writing", "about": "Edit posts and site details, with drafts saved automatically until you publish", "keywords": ["blog", "editor", "articles", "markdown", "content", "cms", "website"]}},
+    "eavekit/eavekit-plugin-deploy": {"zh-CN": {"keywords": ["部署", "发布", "上线", "回滚"]}, "en": {"title": "Site Deploy", "about": "Put a new version of your site live from the admin panel, with rollback", "keywords": ["deployment", "release", "go live", "website"]}},
+    "eavekit/eavekit-plugin-visits": {"zh-CN": {"keywords": ["流量", "浏览量", "访客", "数据分析", "统计"]}, "en": {"title": "Site Analytics", "about": "Counts visitors, page views, and referrers without adding a script to your pages", "keywords": ["web analytics", "visits", "statistics", "stats", "traffic", "pv", "uv", "website"]}},
+    "eavekit/eavekit-plugin-search": {"zh-CN": {"keywords": ["搜索", "查找", "全文", "拼音", "语义"]}, "en": {"title": "Search", "about": "Site-wide search by keyword, pinyin, or meaning that respects access permissions", "keywords": ["find", "full-text", "semantic", "vector", "content", "tools"]}},
+    "eavekit/eavekit-plugin-drive": {"zh-CN": {"keywords": ["云盘", "文件", "存储", "上传", "共享"]}, "en": {"title": "Drive", "about": "File storage with folders, instant uploads, version history, trash, previews, and search", "keywords": ["files", "cloud", "documents", "nas"]}},
+    "eavekit/eavekit-plugin-photos": {"zh-CN": {"keywords": ["相册", "图片", "人脸识别", "文字识别", "地点"]}, "en": {"title": "Photo Recognition", "about": "Recognizes text, faces, and scenes, and groups photos by person, event, and place", "keywords": ["images", "pictures", "gallery", "album", "ocr", "face recognition", "files", "tools"]}},
+    "eavekit/eavekit-plugin-sponsor": {"zh-CN": {"keywords": ["打赏", "捐赠", "赞赏", "爱发电"]}, "en": {"title": "Sponsors", "about": "Syncs sponsorships from Afdian and adds them to your site's sponsor list once you approve them", "keywords": ["donate", "donations", "support", "tips", "website"]}},
+    "eavekit/eavekit-plugin-downloads": {"zh-CN": {"keywords": ["下载", "安装包", "分发", "软件", "镜像"]}, "en": {"title": "Downloads", "about": "Offer software downloads on your own site, with automatic new versions, manual uploads, and rollback", "keywords": ["files", "installer", "releases", "mirror", "distribution", "website"]}},
+    "eavekit/eavekit-plugin-database": {"zh-CN": {"keywords": ["容量", "表", "连接数", "存储"]}, "en": {"title": "Database", "about": "Shows database size, how much each plugin uses, and open connections", "keywords": ["postgresql", "sqlite", "sql", "storage", "data", "admin"]}},
+    "eavekit/eavekit-plugin-notes": {"zh-CN": {"keywords": ["笔记", "备忘", "记事"]}, "en": {"title": "Notes", "about": "Jot down short notes", "keywords": ["memo", "sticky notes", "content", "tools"]}},
+    "eavekit/eavekit-plugin-transfer": {"zh-CN": {"keywords": ["传文件", "互传", "隔空投送", "剪贴板", "分享"]}, "en": {"title": "Quick Transfer", "about": "Send files and text between devices using only a browser", "keywords": ["share", "airdrop", "clipboard", "tools"]}},
+    "eavekit/eavekit-plugin-access": {"zh-CN": {"keywords": ["角色", "授权", "用户", "多人", "分级"]}, "en": {"title": "Access Control", "about": "Role-based permissions for admin panels with several users, with delegated administration and an activity log", "keywords": ["permissions", "roles", "rbac", "users", "authorization", "security", "admin"]}},
+    "eavekit/eavekit-plugin-sso": {"zh-CN": {"keywords": ["统一登录", "账号", "授权", "应用登录"]}, "en": {"title": "Single Sign-On", "about": "Let other apps sign in with your site's accounts using standard OpenID Connect", "keywords": ["sso", "oidc", "oauth", "login", "identity", "accounts", "security"]}},
+    "eavekit/eavekit-plugin-visitor": {"zh-CN": {"keywords": ["访客", "读者", "验证码", "邮箱登录", "留言", "昵称"]}, "en": {"title": "Visitor Login", "about": "Lets visitors sign in with an email code or GitHub to comment, separate from the admin login", "keywords": ["guest", "readers", "email code", "sign in", "comments", "website"]}},
+    "eavekit/eavekit-plugin-security": {"zh-CN": {"keywords": ["访问日志", "可疑访问", "攻击", "扫描", "封禁", "风险", "告警"]}, "en": {"title": "Security Center", "about": "Finds suspicious visits in your site's access logs, then scores, records, and alerts on them", "keywords": ["access log", "threats", "attacks", "risk", "block", "monitoring", "admin"]}},
+    "eavekit/eavekit-plugin-collect": {"zh-CN": {"keywords": ["提交", "反馈", "表单", "用户数据", "回执"]}, "en": {"title": "Submissions", "about": "Accepts content your app's users choose to send, with field checks, source verification, withdrawal, and automatic expiry", "keywords": ["collect", "feedback", "forms", "survey", "website", "tools"]}}
+  }
+}

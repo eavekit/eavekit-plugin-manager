@@ -187,5 +187,11 @@
   "fail.cut_before": "The operation was interrupted before anything was changed",
   "back.opened": "{why}. The service did start once and may have new data, so it wasn''t rolled back. It will try to start again every minute. Fix it on the server",
   "back.stuck": "{why}. The service couldn''t be stopped, and the database wasn''t changed. Fix it on the server",
-  "back.lost": "{why}. The database couldn''t be restored, and the service has been stopped"
+  "back.lost": "{why}. The database couldn''t be restored, and the service has been stopped",
+  "log.source": "{url}, public key {key}",
+  "log.key": "Public key {key}",
+  "log.install": "{plugins}{forced, select, yes {, forced} other {}}, {mark}",
+  "log.remove": "{plugins}{purge, select, yes {, data deleted too} other {}}",
+  "log.along": "Also disabled {plugins}",
+  "log.because": "Disabled along with {name}, which it depends on"
 }

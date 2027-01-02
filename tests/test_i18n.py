@@ -124,6 +124,47 @@ def test_installed_ones_use_the_english_of_the_list(ask, it, host):
     assert ask("en", "/menu").json()["plugins"][0]["title"] == "Plugin Manager"
 
 
+def test_english_without_the_official_source(host):
+    """没连上官方来源：官方插件的说明和标签用自带的英文，别人的照原样。"""
+    class Mine(Plugin):
+        name, title, protocol, about, tags = "drive", "网盘", "0.1", "存文件", ("文件", "工具")
+        project = "eavekit/eavekit-plugin-drive"
+
+    class Other(Plugin):
+        name, title, protocol, about, tags = "other", "别的", "0.1", "别人写的", ("别的",)
+        project = "someone/eavekit-plugin-drive"
+
+    host.languages = ("zh-CN", "en")
+    kit = LiveKit(host, [Manager(), Mine(), Other()])
+    kit.prepare()
+    app = FastAPI()
+    app.include_router(kit.router())
+    ask = lambda lang, path="": TestClient(app, headers=CAN).get(f"/manager{path}", headers={"accept-language": lang}).json()
+    zh, en = ({p["name"]: p for p in ask(x)["plugins"]} for x in ("zh-CN", "en"))
+    assert (zh["drive"]["title"], zh["drive"]["about"]) == ("网盘", "存文件") and en["drive"]["title"] == "Drive" and en["drive"]["about"].startswith("File storage")
+    assert (en["other"]["title"], en["other"]["about"]) == ("别的", "别人写的")
+    names = ask("en", "/available")["tag_names"]
+    assert names["文件"]["en"] == "Files" and all(x in names for p in (Mine, Manager) for x in p.tags)
+
+
+def test_the_list_wins_over_the_built_in_english(ask, it):
+    write(it.root / "available.json", {"plugins": [], "tag_names": {"文件": {"en": "Documents"}}})
+    names = ask("en", "/available").json()["tag_names"]
+    assert names["文件"]["en"] == "Documents" and next(iter(names)) == "文件" and names["工具"]["en"] == "Tools"
+
+
+def test_log_in_both_languages(ask, host, monkeypatch):
+    """操作日志的说明，中文和以前一字不差，英文跟着存。"""
+    said = []
+    monkeypatch.setattr(host, "audit", lambda db, user, action, target="", detail="", request=None: said.append((action, str(detail), i18n.local(detail, "en"))))
+    key = "A" * 43 + "="
+    assert ask("en", "/authors", "POST", json={"name": "me", "key": key}).status_code == 202
+    assert said == [("plugin.author-add", f"公钥 {key}", f"Public key {key}")]
+    assert i18n.local(T("log.install", plugins=["便签 1.0.0", "邮件 1.0.0"], forced="yes", mark="ab"), "en") == "便签 1.0.0, 邮件 1.0.0, forced, ab"
+    assert T("log.install", plugins=["便签 1.0.0", "邮件 1.0.0"], forced="yes", mark="ab") == "便签 1.0.0、邮件 1.0.0，强制安装，ab"
+    assert T("log.remove", plugins=["a", "b"], purge="no") == "a、b" and T("log.remove", plugins=["a"], purge="yes") == "a，同时删除数据"
+
+
 def test_refusals(ask):
     assert ask("en", "/nothing/off", "POST").json()["detail"] == "This plugin isn't installed"
     assert ask("en", "/manager/off", "POST").json()["detail"] == "This plugin can't be disabled because the admin panel needs it"

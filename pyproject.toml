@@ -1,6 +1,6 @@
 [project]
 name = "eavekit-manager"
-version = "0.9.7+eave"  # 发版改这里、插件类里的 version、web/package.json、CHANGELOG.md 和 README.md 的升级记录，测试会核对
+version = "0.9.8+eave"  # 发版改这里、插件类里的 version、web/package.json、CHANGELOG.md 和 README.md 的升级记录，测试会核对
 description = "安装、更新、停用和卸载插件，失败时自动回退"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -22,7 +22,7 @@ build-backend = "setuptools.build_meta"
 packages = ["eavekit_manager", "eavekit_manager.locales"]
 
 [tool.setuptools.package-data]
-eavekit_manager = ["icon.svg", "lines.json", "locales/*.json", "shots/*"]
+eavekit_manager = ["icon.svg", "known.json", "lines.json", "locales/*.json", "shots/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
