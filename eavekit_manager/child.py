@@ -20,7 +20,7 @@ from sqlalchemy import delete, event
 from .live import load, mode, switches
 from .site import HEALTH, site
 from .store import Store, read
-from .text import T, pack
+from .text import T, both, pack, reason
 
 
 def healthy(app: Any, number: int, store: Store, mark: str = "", must: tuple[str, ...] = (), kit: Any = None, probe: str = "") -> Any:
@@ -35,10 +35,10 @@ def healthy(app: Any, number: int, store: Store, mark: str = "", must: tuple[str
         nonlocal opened
         if scope["type"] == "lifespan":
             async def told(message: Any) -> None:
-                bad = [f"{kit.broken[n].plugin.title or n}：{kit.broken[n].why}" for n in must if kit and n in kit.broken]  # i18n: 框架的原因只有中文
+                bad = [T("about", title=i18n.about(kit.broken[n].plugin)[0] or n, why=kit.broken[n].why) for n in must if kit and n in kit.broken]
                 if message["type"] == "lifespan.startup.complete" and bad:
-                    store.fail(mark, "；".join(bad))  # i18n: 同上
-                    message = {"type": "lifespan.startup.failed", "message": "；".join(bad)}  # i18n: 同上
+                    store.fail(mark, both(bad))
+                    message = {"type": "lifespan.startup.failed", "message": str(both(bad))}
                 await send(message)
 
             return await app(scope, receive, told)
@@ -185,7 +185,15 @@ def purge(kit: Any, here: Any, names: Sequence[str]) -> None:
 
 
 def main() -> None:
-    what = sys.argv[1]
+    try:
+        run(sys.argv[1])
+    except KitError as e:
+        if sys.argv[1] in ("check", "upgrade"):  # 原因单独写一行，安装的一方拿得到各种语言的；全文照样在错误输出里
+            print(json.dumps(pack({"why": reason(e)})))
+        raise
+
+
+def run(what: str) -> None:
     import uvicorn
 
     if what == "closed":
@@ -214,7 +222,7 @@ def main() -> None:
                 return print(json.dumps({"broken": {}, "busy": True}))
             if not isinstance(e, KitError) or not kit.broken or e.plugin:  # 有的没升成，别的升好了：是谁写在下面，由安装的一方决定退不退
                 raise
-        print(json.dumps({"broken": {n: b.why for n, b in kit.broken.items()}}))
+        print(json.dumps(pack({"broken": {n: b.why for n, b in kit.broken.items()}})))
     else:
         kit.check()
         leaving = asyncio.Event()

@@ -52,11 +52,13 @@ def load(store: Store, number: int | None = None) -> list[Plugin]:
         try:
             ours = framework_want(told)
             if ours and not wants.parse(ours).allows(VERSION) and which.get("force") != f"{which['version']}@{VERSION}":
-                raise KitError(f"插件 {name} 需要框架 {ours.removeprefix(FRAMEWORK).strip()}，当前为 {VERSION}", name)
+                why = T("load.framework", name=name, want=ours.removeprefix(FRAMEWORK).strip(), have=VERSION)
+                raise KitError(why, name)
             module, _, kind = told["module"].partition(":")
             plugin = getattr(importlib.import_module(module), kind)()
             if (plugin.name, plugin.version) != (name, which["version"]):
-                raise RuntimeError(f"代码里写的是 {plugin.name} {plugin.version}")  # i18n: 和框架的 KitError 一样，只有中文
+                why = T("load.other", name=name, version=which["version"], found=f"{plugin.name} {plugin.version}")
+                raise KitError(why, name)
         except Exception as e:  # noqa: BLE001
             plugin = absent(told, e)
         out.append(plugin)

@@ -492,7 +492,7 @@ class Installer:
         """试装配，返回要不要改表、哪些步骤旧版受不了、哪些没启动。"""
         tried = self._child("check", number)
         if tried.returncode:
-            raise Refused(T("fail.check", why=_last(tried.stderr)))
+            raise Refused(T("fail.check", why=_last(tried)))
         return unpack(json.loads(tried.stdout.strip().splitlines()[-1]))
 
     def change(self, ask: dict[str, Any]) -> None:
@@ -618,8 +618,8 @@ class Installer:
             return self._back(half, T("fail.upgrade_late"))
         if done.returncode:
             log.error("数据库升级失败：\n%s", done.stderr)
-            return self._back(half, T("fail.upgrade", why=_last(done.stderr)))
-        return json.loads(done.stdout.strip().splitlines()[-1])
+            return self._back(half, T("fail.upgrade", why=_last(done)))
+        return unpack(json.loads(done.stdout.strip().splitlines()[-1]))
 
     def _finish(self, half: dict[str, Any], **more: Any) -> None:
         """新的起来了，记成现在用的。"""
@@ -646,7 +646,7 @@ class Installer:
             return f"{type(e).__name__}"
         if done.returncode:
             log.error("数据没有删掉：\n%s", done.stderr)
-        return _last(done.stderr) if done.returncode else ""
+        return _last(done) if done.returncode else ""
 
     def _back(self, half: dict[str, Any], why: str) -> None:
         """退回旧的一代。数据库改成旧代码认不得的样子了，就连数据一起退：这时新的还没对外开过，不会丢新写的。
@@ -834,9 +834,13 @@ def _is_one(x: Mapping[str, Any], live: Mapping[str, Any]) -> bool:
     return all(isinstance(v, str) for v in (name, version, source)) and bool(NAME.fullmatch(name) and VERSION.fullmatch(version)) and source in live
 
 
-def _last(text: str) -> str:
-    """报错的最后一行，给后台的人看，全文在日志里。"""
-    lines = text.strip().splitlines()
+def _last(done: Any) -> str:
+    """报错的最后一行，给后台的人看，全文在日志里。另开的进程单独写了原因的，用它写的，有各种语言。"""
+    try:
+        return unpack(json.loads(done.stdout.strip().splitlines()[-1]))["why"]
+    except (LookupError, TypeError, ValueError, AttributeError):  # 不是框架报的错，或者那一代还是旧版
+        pass
+    lines = done.stderr.strip().splitlines()
     return lines[-1][:300] if lines else T("fail.silent")
 
 

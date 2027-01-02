@@ -3,21 +3,23 @@
 import http.client
 import json
 import secrets
+import sys
 import time
 import zipfile
 from types import SimpleNamespace
 
 import pytest
-from eavekit import PROTOCOL, VERSION
+from eavekit import PROTOCOL, VERSION, KitError, i18n
 from make import Shop
 
-from eavekit_manager import bundle
+from eavekit_manager import bundle, child
 from eavekit_manager.bundle import Refused, Source, fetch, publish
 from eavekit_manager.child import healthy
-from eavekit_manager.installer import Installer
+from eavekit_manager.installer import Installer, _last
 from eavekit_manager.runner import Runner
 from eavekit_manager.site import HEALTH
 from eavekit_manager.store import Store, read, write
+from eavekit_manager.text import words
 
 
 class Fake(Installer):
@@ -490,11 +492,31 @@ def test_the_door_stays_shut_when_a_new_one_did_not_start(it):
     async def send(message):
         sent.append(message["type"])
 
-    note = SimpleNamespace(title="便签")
-    for broken in ({}, {"notes": SimpleNamespace(why="坏了", plugin=note)}, {"other": SimpleNamespace(why="x", plugin=note)}):
+    note = SimpleNamespace(title="便签", about="")
+    for broken in ({}, {"notes": SimpleNamespace(why=words("坏了", {"en": "It broke"}), plugin=note)}, {"other": SimpleNamespace(why="x", plugin=note)}):
         asyncio.run(healthy(app, 2, it.store, "m", ("notes",), SimpleNamespace(broken=broken))({"type": "lifespan"}, None, send))
     assert sent == ["lifespan.startup.complete", "lifespan.startup.failed", "lifespan.startup.complete"] and not it.store.opened("m")
-    assert it.store.failed("m") == "便签：坏了"
+    why = it.store.failed("m")
+    assert why == "便签：坏了" and i18n.local(why, "en") == "便签: It broke"
+    write(it.store.slips / "failed.json", {"mark": "m", "why": "旧版写的"})
+    assert it.store.failed("m") == "旧版写的" == i18n.local(it.store.failed("m"), "en")
+    write(it.store.slips / "failed.json", {"mark": "m", "why": "乱写的", "other": {"en": ["x"] * 2000}})
+    assert len(i18n.local(it.store.failed("m"), "en")) == 1000
+
+
+def test_reason_from_the_other_process(capsys, monkeypatch):
+    """另开的进程报的错，写一行有各种语言的；旧版没有这一行，照样看错误输出。"""
+    def bad(what):
+        raise KitError(words("缺能力", {"en": "Missing"}))
+
+    monkeypatch.setattr(child, "run", bad)
+    monkeypatch.setattr(sys, "argv", ["child", "check"])
+    with pytest.raises(KitError):
+        child.main()
+    why = _last(SimpleNamespace(stdout=capsys.readouterr().out, stderr="eavekit.errors.KitError: 缺能力"))
+    assert why == "缺能力" and i18n.local(why, "en") == "Missing"
+    for out in ("", "随便一行", "[]", '{"broken": {}}'):
+        assert _last(SimpleNamespace(stdout=out, stderr="一\n二")) == "二"
 
 
 def test_the_page_says_who_did_not_start(pair):
@@ -534,12 +556,12 @@ def test_a_spoiled_framework_gives_way_to_the_built_in_one(it, monkeypatch):
     monkeypatch.setattr("eavekit_manager.installer.usable", lambda *_: True)
     it.store.use(it.store.add(now))
     child = it._child
-    it._child = lambda what, number: SimpleNamespace(returncode=1, stderr="文件坏了") if "eavekit" in it.store.generation(number) else child(what, number)
+    it._child = lambda what, number: SimpleNamespace(returncode=1, stdout="", stderr="文件坏了") if "eavekit" in it.store.generation(number) else child(what, number)
     it.begin()
     assert it.store.generation() == {} and it.asked[-1] == it.store.current
     it.store.use(it.store.add(now))
     mine = it.store.current
-    it._child = lambda what, number: SimpleNamespace(returncode=1, stderr="别的坏了")
+    it._child = lambda what, number: SimpleNamespace(returncode=1, stdout="", stderr="别的坏了")
     it.begin()
     assert it.store.current == mine  # 换了也不行，就不是它的事，照原样
 

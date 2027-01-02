@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from eavekit import i18n
+from eavekit import Broken, Plugin, i18n
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_installer import Fake, _paths  # noqa: F401
@@ -35,6 +35,20 @@ def ask(host, it):
     app.include_router(kit.router())
     client = TestClient(app, headers=CAN)
     return lambda lang, path="", how="GET", **more: client.request(how, f"/manager{path}", headers={"accept-language": lang}, **more)
+
+
+def test_why_it_did_not_start(ask, host):
+    """没启动的原因按看的人的语言显示。"""
+    class Bad(Plugin):
+        name, title, protocol = "bad", "坏的", "0.1"
+
+    kit = LiveKit(host, [Manager()], tolerate=True)
+    kit.broken["bad"] = Broken(Bad(), words("请先填写密钥", {"en": "Enter the key first"}))
+    app = FastAPI()
+    app.include_router(kit.router())
+    for lang, why in (("zh-CN", "请先填写密钥"), ("en", "Enter the key first")):
+        got = TestClient(app, headers=CAN).get("/manager", headers={"accept-language": lang}).json()["plugins"]
+        assert next(p for p in got if p["name"] == "bad")["why"] == why
 
 
 def test_written_with_both_and_read_back():
