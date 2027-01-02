@@ -27,6 +27,8 @@
   "find.here": "Name, author, or tag",
   "find.market": "Name, author, tag, or capability",
   "tags.label": "Filter by tag",
+  "languages.label": "Filter by interface language",
+  "languages": "Interface languages: {all}",
   "none.here": "No plugins yet",
   "none.match": "No matching plugins",
   "none.market": "No plugins in your sources yet",

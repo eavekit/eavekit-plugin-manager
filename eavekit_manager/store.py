@@ -16,7 +16,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
-from .text import pack, unpack
+from .text import pack, spoken, unpack, words
 
 SMALL = 64 * 1024
 MANY = 20  # 一次最多点名装几个
@@ -203,11 +203,14 @@ class Store:
 
     def fail(self, mark: str, why: str) -> None:
         """这次换上的为什么不开门，由服务自己记，给页面看。"""
-        write(self.slips / "failed.json", {"mark": mark, "why": why[:1000]})
+        write(self.slips / "failed.json", {"mark": mark, "why": why[:1000], "other": {k: x[:1000] for k, x in spoken(why).items()}})
 
     def failed(self, mark: str) -> str:
         got = read_slip(self.slips / "failed.json")
-        return str(got.get("why") or "")[:1000] if got.get("mark") == mark else ""
+        if got.get("mark") != mark:
+            return ""
+        other = got.get("other")  # 旧版写的没有
+        return words(str(got.get("why") or "")[:1000], {str(k): str(x)[:1000] for k, x in other.items()} if isinstance(other, dict) else {})
 
     def opened(self, mark: str) -> bool:
         return read_slip(self.slips / "opened.json").get("mark") == mark

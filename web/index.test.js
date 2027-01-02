@@ -10,7 +10,7 @@ const vendor = new URL('../vendor/', import.meta.url), file = readdirSync(vendor
 const i18n = 'data:text/javascript,' + encodeURIComponent(execFileSync('tar', ['-xzOf', file, 'package/i18n.js'], { cwd: vendor, encoding: 'utf8' }))
 const fake = JSON.stringify({ 'eavekit-web': stub, 'eavekit-web/i18n.js': i18n })
 register('data:text/javascript,' + encodeURIComponent(`const fake = ${fake}; export const resolve = (name, at, next) => fake[name] ? { url: fake[name], shortCircuit: true } : next(name, at)`))
-const { createManager, loadPlugins, managerPlugin, marks, newer, ordered, paged, readSource, search, updates } = await import('./index.js')
+const { called, createManager, languages, loadPlugins, managerPlugin, marks, newer, ordered, paged, readSource, search, updates } = await import('./index.js')
 
 test('认得官网给的来源信息，别的不认', () => {
   const key = 'A'.repeat(43) + '=', one = { name: 'someone', url: 'https://a.example/x', key }
@@ -103,6 +103,11 @@ test('中文、英文、代号、作者和标签都能找，不分大小写和�
 })
 test('标签照标签表的顺序，没有的排后面', () => {
   assert.deepEqual(marks([{ tags: ['自定', '工具'] }, { tags: ['文件'] }, {}], { 文件: {}, 工具: {} }), ['文件', '工具', '自定'])
+})
+test('界面语言中文在最前，没写的不算，名称用它自己的', () => {
+  assert.deepEqual(languages([{ languages: ['zh-CN', 'en'] }, { languages: ['zh-CN', 'de'] }, {}]), ['zh-CN', 'de', 'en'])
+  assert.deepEqual(languages([{}, { languages: [] }]), [])
+  assert.deepEqual(['zh-CN', 'en', 'de', '?'].map(called), ['简体中文', 'English', 'Deutsch', '?'])
 })
 test('自己装的排前面，离不开的排最后', () => {
   const names = ordered([{ name: '登录', fixed: true }, { name: '评论' }, { name: '便签', here: true }, { name: '框架', core: true }, { name: '写作' }]).map(p => p.name)

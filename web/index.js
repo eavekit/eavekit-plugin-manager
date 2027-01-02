@@ -137,6 +137,15 @@ export const marks = (list, tags = {}) => {
   return all.sort((a, b) => rank(a) - rank(b))
 }
 
+// 出现过的界面语言，中文在最前。清单没写的不算
+export const languages = list => [...new Set(list.flatMap(p => p.languages ?? []))].sort((a, b) => (b === 'zh-CN') - (a === 'zh-CN') || (a < b ? -1 : 1))
+
+// 语言用它自己的叫法，和页面现在是哪种语言无关
+const TONGUES = { 'zh-CN': '简体中文', en: 'English' } // i18n: 语言自己的名称
+export const called = lang => {
+  try { return TONGUES[lang] ?? new Intl.DisplayNames([lang], { type: 'language' }).of(lang) } catch { return lang }
+}
+
 // 装着的怎么排：自己装的在前，站点清单里带的其次，离不开的最后
 export const ordered = installed => {
   const rank = p => p.here ? 0 : p.fixed || p.core ? 2 : 1

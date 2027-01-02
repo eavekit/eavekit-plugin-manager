@@ -2,6 +2,8 @@
 
 # 插件管理
 
+简体中文 | [English](README.en.md)
+
 [![版本](https://img.shields.io/github/v/release/eavekit/eavekit-plugin-manager?label=%E7%89%88%E6%9C%AC)](https://github.com/eavekit/eavekit-plugin-manager/releases/latest)
 [![测试](https://img.shields.io/github/actions/workflow/status/eavekit/eavekit-plugin-manager/check.yml?event=pull_request&label=%E6%B5%8B%E8%AF%95)](https://github.com/eavekit/eavekit-plugin-manager/actions/workflows/check.yml)
 [![框架](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Feavekit%2Feavekit-plugin-manager%2Fmain%2Fpyproject.toml&search=eavekit%3E%3D%28%5B0-9.%5D%2B%29&replace=%E2%89%A5%20$1&label=%E6%A1%86%E6%9E%B6&color=blue)](https://github.com/eavekit/eavekit/releases)
@@ -19,7 +21,7 @@
 - 更新前列出跨过的每个版本的更新内容。
 - 依赖的插件列在同一张单子上，确认一次，整组一起成功或一起回退。
 - 跳过出错的插件，其他插件照常运行，页面显示未启动的插件和原因。
-- 插件市场：查看简介、标签、截图、更新内容、使用的能力和依赖，支持按标签、来源筛选，支持中文和英文搜索。
+- 插件市场：查看简介、标签、截图、更新内容、使用的能力和依赖，支持按标签、界面语言、来源筛选，支持中文和英文搜索。
 - 内置官方来源，默认启用，无需填写地址和公钥，可以停用或更换。
 - 在后台添加、停用和移除来源，也可以粘贴安装命令或链接安装。首次安装其他作者的插件前，核对公钥指纹并信任作者，可以随时取消。
 - 显示每个插件的作者和源码地址，官方来源收录的插件标注“已审核”。
@@ -307,7 +309,7 @@ python -m eavekit_manager shelf shelf.txt plugins/ ~/.config/eave.key
 
 | 文件 | 内容 |
 |---|---|
-| `index.json` | `format` 为 1，`serial` 为清单序号，`until` 为过期时间，`plugins` 中每个插件的每个版本一行 |
+| `index.json` | `format` 为 1，`serial` 为清单序号，`until` 为过期时间，`plugins` 中每个插件的每个版本一行。行中的 `languages` 是界面支持的语言，例如 `["zh-CN", "en"]`，从插件包自动得出，无法确定时不写 |
 | `index.sig` | 上述文件的签名 |
 | `名字-版本.eave` | 插件包，指纹为对应行的 `sha256` |
 | `shots/指纹.webp` | 截图，文件名写在对应行的 `shots` 中 |
@@ -327,7 +329,7 @@ python -m eavekit_manager shelf shelf.txt plugins/ ~/.config/eave.key
 
 ## 升级记录
 
-### 0.9.6
+### 0.9.7
 
 各版本的更新内容、升级方法和能否回退，见 [CHANGELOG.md](CHANGELOG.md)。
 

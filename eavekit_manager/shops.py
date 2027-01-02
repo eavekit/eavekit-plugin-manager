@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from packaging.version import Version
 
 from . import official, shots
-from .bundle import LISTED, MOST, Refused, Source, about, authors, picture, read_index, signed, tags
+from .bundle import LISTED, MOST, Refused, Source, about, authors, languages, picture, read_index, signed, tags
 from .credit import credit
 from .net import SECONDS, fetch_public, split
 from .roads import Roads
@@ -392,7 +392,7 @@ class Shops:
             raise Refused(T("link.other_author", title=told["title"], mine=self.who(mine.get("by", ""))["name"] or T("author.other"), other=self.who(key)["name"]))
         digest = hashlib.sha256(data).hexdigest()
         row: dict[str, Any] = {k: told[k] for k in sorted(LISTED)}
-        row |= {"tags": tags(data), "icon": picture(data), "shots": list(shown := shots.inside(data)), "authors": authors(data)}
+        row |= {"tags": tags(data), "icon": picture(data), "shots": list(shown := shots.inside(data)), "authors": authors(data), "languages": languages(data)}
         row |= { "file": f"{told['name']}-{told['version']}-{digest[:12]}.eave", "sha256": digest}
         self.links.mkdir(exist_ok=True)
         for name, it in {**shown, row["file"]: data}.items():

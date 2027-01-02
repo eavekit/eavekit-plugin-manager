@@ -31,6 +31,14 @@ def words(text: str, others: Mapping[str, str]) -> str:
     return out
 
 
+def spoken(text: str) -> dict[str, str]:
+    """这句话的其他语言，{语言: 文字}，和中文一样的不算。"""
+    if not isinstance(text, i18n.Text):
+        return {}
+    have = text.words if hasattr(text, "words") else text.catalog
+    return {k: said for k in have if k != i18n.SOURCE and (said := text.to(k)) != text}
+
+
 def named(row: Mapping[str, Any], what: str = "title", other: Any = None) -> str:
     """清单里一行的名称或说明，带上它写着的其他语言。other 是它自己没写时用的。"""
     text = row.get(what, "")
@@ -56,8 +64,7 @@ def pack(what: Mapping[str, Any]) -> dict[str, Any]:
     """写进文件以前调：said 是 [在哪里, {语言: 文字}]，一条能换语言的文字一项。"""
     def walk(x: Any, at: tuple[Any, ...]) -> Iterator[list[Any]]:
         if isinstance(x, i18n.Text):
-            have = x.words if hasattr(x, "words") else x.catalog
-            if other := {k: text for k in have if k != i18n.SOURCE and (text := x.to(k)) != x}:
+            if other := spoken(x):
                 yield [at, other]
         elif isinstance(x, Mapping):
             for k, v in x.items():

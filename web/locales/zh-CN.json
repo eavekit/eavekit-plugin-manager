@@ -27,6 +27,8 @@
   "find.here": "名称、作者或标签，中英文均可",
   "find.market": "名称、作者、标签或能力，中英文均可",
   "tags.label": "按标签筛选",
+  "languages.label": "按界面语言筛选",
+  "languages": "界面语言：{all}",
   "none.here": "暂无插件",
   "none.match": "未找到匹配的插件",
   "none.market": "来源中暂无插件",

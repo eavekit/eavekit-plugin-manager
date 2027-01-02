@@ -26,13 +26,13 @@ from typing import Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from eavekit import icon, wants, written
+from eavekit import i18n, icon, wants, written
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import Version
 
 from . import shots
-from .credit import wrote
+from .credit import TONGUE, wrote
 from .text import T, reason
 
 NAME, VERSION = re.compile(r"[a-z][a-z0-9_]{0,39}"), re.compile(r"\d{1,6}\.\d{1,6}\.\d{1,6}")
@@ -191,6 +191,8 @@ def publish(folder: Path, key: Ed25519PrivateKey, days: float = 90) -> int:
         shown = {"tags": tags(data), "icon": picture(data), "shots": list(mine := shots.inside(data))}
         if who := authors(data):
             shown["authors"] = who
+        if spoken := languages(data):
+            shown["languages"] = spoken
         rows.append({**{k: told[k] for k in sorted(LISTED)}, **shown, "file": file.name, "sha256": hashlib.sha256(data).hexdigest()})
         pictures |= mine
     old = json.loads((folder / "index.json").read_text("utf-8")) if (folder / "index.json").is_file() else {"serial": 0, "plugins": []}
@@ -277,6 +279,29 @@ def authors(data: bytes) -> list[str]:
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         home, _, kind = json.loads(z.read("plugin.json"))["module"].partition(":")
         return wrote(z.read(f"py/{home}/__init__.py").decode("utf-8", "replace"), kind)
+
+
+def languages(data: bytes) -> list[str]:
+    """界面支持的语言，about 查过的包才能交进来。和标签一样只写进清单。
+
+    前端和后端都有这种语言的文件，而且中文有的每一条它都有，才算。文件是空的 {} 表示这一边没有文字。没有语言文件的、包里没有前端的，说不准，是空的。"""
+    def half(top: str) -> set[str]:
+        keys = {}
+        for n in z.namelist():
+            if (got := re.fullmatch(rf"{top}/locales/([^/]+)\.json", n)) and TONGUE.fullmatch(got[1]):
+                try:
+                    told = json.loads(z.read(n))
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(told, dict):
+                    keys[got[1]] = {k for k, v in told.items() if isinstance(v, str) and v.strip()}
+        source = keys.get(i18n.SOURCE)
+        return {t for t, have in keys.items() if source <= have} if source is not None else set()
+
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        home = json.loads(z.read("plugin.json"))["module"].partition(":")[0]
+        both = half(f"py/{re.escape(home)}") & half("web")
+    return sorted(both, key=lambda t: (t != i18n.SOURCE, t))
 
 
 def picture(data: bytes) -> str:
