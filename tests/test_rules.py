@@ -32,6 +32,16 @@ def test_changelog():
         assert re.findall(r"^\*\*(.+)\*\*$", part, re.M) == ["更新内容", "升级", "回退"], part.splitlines()[0]
 
 
+def test_english_readme():
+    """和中文版一节对一节，接口、权限和版本号一样，链接的文件都在。"""
+    zh, en = ((ROOT / f).read_text("utf-8") for f in ("README.md", "README.en.md"))
+    assert re.findall(r"^#+(?= )", zh, re.M) == re.findall(r"^#+(?= )", en, re.M)
+    for same in (r"^### ([\d.]+)$", r"^\| (`(?:GET|POST) [^`]+`|`\w+:\w+`) \|", r"^\s*```(\w*)$"):
+        assert re.findall(same, zh, re.M) == re.findall(same, en, re.M), same
+    assert "(README.en.md)" in zh and "(README.md)" in en
+    assert all((ROOT / x).exists() for x in re.findall(r"\]\(((?!https?:|#)[^)#]+)", zh + en))
+
+
 def test_can_be_made_without_arguments():
     """以后要能在后台安装，创建时不能要参数。站点非传不可的，删掉这条，并在说明里写清楚。"""
     assert Manager().name == "manager"
