@@ -13,7 +13,8 @@ const MIN = 6e4, HOUR = 60 * MIN, DAY = 24 * HOUR
 const clocks = {}, clock = zone => clocks[zone] ??= new Intl.DateTimeFormat('en-CA', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 let site
 export const inZone = host => { site = host }
-const t = words({ get lang() { return site?.lang } })
+/** 界面文字，跟着 inZone 给的那个站点换语言 */
+export const t = words({ get lang() { return site?.lang } })
 export const stamp = at => { const p = Object.fromEntries(clock(site?.zone).formatToParts(at).map(x => [x.type, x.value])); return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}` }
 export const ago = at => {
   const s = Date.now() - at
