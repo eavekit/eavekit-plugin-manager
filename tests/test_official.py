@@ -303,6 +303,16 @@ def test_tags_and_other_languages_come_from_the_official_list(tmp_path, spare, n
         it.refresh()
 
 
+@pytest.mark.parametrize("told_, want", [(["zh-CN", "en"], ["zh-CN", "en"]), (None, []), ("en", []), (["en", "en"], ["en"]), (["en", 1], []), (["<b>"], [])])
+def test_languages_come_from_the_list(tmp_path, spare, net, told_, want):
+    """以前的清单没有，写得不对的当成没写，插件照样列出来。"""
+    spare.put("0.1.0", name="mail")
+    told(spare, languages=told_)
+    up(net, spare)
+    it = start(tmp_path, net)
+    assert next(p for p in read(it.root / "available.json")["plugins"] if p["name"] == "mail")["languages"] == want
+
+
 def test_only_the_official_list_names_tags(tmp_path, spare, net):
     up(net, spare)
     far = Shop(tmp_path / "far")

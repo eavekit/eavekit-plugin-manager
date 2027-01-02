@@ -79,7 +79,7 @@ class Manager(Plugin):
     about = "安装、更新、停用和卸载插件，失败时自动回退"
     tags = ("后台",)
     protocol = "0.1"
-    version = "0.9.6"
+    version = "0.9.7"
     project = "eavekit/eavekit-plugin-manager"
     essential = True
     needs = ("step_up",)

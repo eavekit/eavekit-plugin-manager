@@ -1,6 +1,6 @@
 // 现成的管理页，颜色跟着站点的变量走，见 page.css。站点可以不用它，自己照 index.js 写。
 import { h, nextTick, reactive, watch } from 'vue'
-import { createManager, marks, newer, ordered, paged, readSource, search, updates } from './index.js'
+import { called, createManager, languages, marks, newer, ordered, paged, readSource, search, updates } from './index.js'
 import { inZone, page, stamp } from './parts.js'
 import { words } from './text.js'
 
@@ -13,7 +13,7 @@ export const createPage = (host, options = {}) => {
   const verify = host.verify && (async what => { s.away = true; try { return await host.verify(what) } finally { s.away = false } })
   const manager = createManager({ api: host.api, verify, get lang() { return host.lang } }, options)
   const may = host.can?.('manager:install') ?? true
-  const s = reactive({ away: false, spent: 0, picked: {}, tab: 'here', plugins: [], gone: [], purge: false, can: false, list: [], bad: [], names: {}, at: 0, busy: '', ask: null, find: '', tag: '', page: 1, also: true, turning: '', failed: null, sources: [], authors: [], from: '', url: '', called: '', open: '', back: 0, lost: {}, credits: {}, tags: {}, given: '', github: null, line: '', shop: { name: '', url: '', key: '' } })
+  const s = reactive({ away: false, spent: 0, picked: {}, tab: 'here', plugins: [], gone: [], purge: false, can: false, list: [], bad: [], names: {}, at: 0, busy: '', ask: null, find: '', tag: '', tongue: '', page: 1, also: true, turning: '', failed: null, sources: [], authors: [], from: '', url: '', called: '', open: '', back: 0, lost: {}, credits: {}, tags: {}, given: '', github: null, line: '', shop: { name: '', url: '', key: '' } })
   // 提示和报错由外框显示。换了页面再回来，外框是新的
   let frame
   const say = (text, wrong = false) => Object.assign(frame.s, { said: wrong ? '' : text, wrong: wrong ? text : '' })
@@ -29,7 +29,7 @@ export const createPage = (host, options = {}) => {
     const [here, there] = await Promise.all([manager.installed(), manager.available()])
     const gone = here.gone ?? []
     // 卸掉的内置插件也排在市场里，来源是空的。来源里要是也有它，只留内置的
-    const own = gone.map(p => ({ notes: '', suggests: [], ...p, source: '', problems: [], versions: [], own: true }))
+    const own = gone.map(p => ({ notes: '', suggests: [], ...p, source: '', problems: [], versions: [], own: true, languages: there.plugins.find(x => x.name === p.name && x.version === p.version)?.languages }))
     // 装着的，官方清单里有的，标签、作者和其他语言都照清单，和市场里一样
     const told = p => { const c = there.credits?.[p.name]; return c ? { ...p, authors: c.authors, ...c.tags && { tags: c.tags, i18n: p.i18n ?? c.i18n } } : p }
     Object.assign(s, { plugins: here.plugins.map(told), gone, can: here.can_install, list: [...own, ...there.plugins.filter(p => !gone.some(x => x.name === p.name))], bad: there.bad, sources: there.sources ?? [], authors: there.authors ?? [], credits: there.credits ?? {}, tags: there.tag_names ?? {}, github: there.github, at: there.at, drawing: !!there.drawing, names: there.capabilities })
@@ -160,6 +160,11 @@ export const createPage = (host, options = {}) => {
   const pick = list => {
     const all = marks(list, s.tags)
     return all.length > 1 && h('div', { class: 'eave-tags', role: 'group', 'aria-label': t('tags.label') }, all.map(x => button(label(x), () => { s.tag = s.tag === x ? '' : x; s.page = 1 }, { key: x, 'aria-pressed': s.tag === x, disabled: false })))
+  }
+  // 只看界面有某种语言的，可以和搜索、标签一起用。都是同一种语言，或者清单没写，就不放
+  const speaks = list => {
+    const all = languages(list)
+    return all.length > 1 && h('div', { class: 'eave-tags', role: 'group', 'aria-label': t('languages.label') }, all.map(x => button(called(x), () => { s.tongue = s.tongue === x ? '' : x; s.page = 1 }, { key: x, lang: x, 'aria-pressed': s.tongue === x, disabled: false })))
   }
   // 不能停的也画开关，灰着，旁边写为什么。旧版后台不说 along，有插件依赖的照旧不给停
   const held = p => p.fixed || p.needed ? t('held', { why: p.needed || t('held.core') }) : p.on && p.keeps?.length ? t('held.keeps', { plugins: p.keeps.map(title) })
@@ -361,7 +366,7 @@ export const createPage = (host, options = {}) => {
     const have = s.plugins.find(x => x.name === p.name), up = at.up && updates([have], s.list)[0]
     return h('article', { class: 'eave-detail', ref: el => { top = el }, tabindex: -1, 'aria-label': p.title }, [
       button(t('detail.back'), close),
-      h('header', [icon(p), h('div', { class: 'eave-what' }, [h('h2', p.title), about(p), (p.tags?.length > 0 || p.kind === 'official') && h('div', { class: 'eave-name' }, [passed(p), ...tagged(p)]), p.authors && by(p), small(`${p.version} · ${p.own ? t('row.own') : t('from', { source: from(p.source) })}`)]),
+      h('header', [icon(p), h('div', { class: 'eave-what' }, [h('h2', p.title), about(p), (p.tags?.length > 0 || p.kind === 'official') && h('div', { class: 'eave-name' }, [passed(p), ...tagged(p)]), p.authors && by(p), small(`${p.version} · ${p.own ? t('row.own') : t('from', { source: from(p.source) })}`), p.languages?.length > 0 && small(t('languages', { all: list(p.languages.map(called)) }))]),
         s.busy === p.name ? h('span', { class: 'eave-busy', role: 'status' }, t('working')) : have && !up ? h('span', { class: 'eave-busy' }, at.text)
           : may && p.own ? button(t('install'), () => { s.ask = { kind: 'bring', plugin: p } }, { class: 'eave-main' }) : may && button(up ? t('update') : !stuck && p.versions.length ? t('detail.force') : t('install'), () => look(p, up?.version ?? p.version, p.source, !up && !stuck && p.versions.length > 0), { class: 'eave-main', disabled: !!s.busy || stuck }),
         have && settable(p.name) && button(t('settings'), () => options.settings(p.name))]),
@@ -378,14 +383,17 @@ export const createPage = (host, options = {}) => {
     const seen = every.filter(p => key(p) === s.open)
     if (seen.length) return [detail(seen)]
     const chosen = Object.values(s.picked)
-    const found = kept(search(every, s.find, s.names, s.tags)), cards = [...new Set(found.map(key))].map(k => best(found.filter(p => key(p) === k)))
+    // 语言每版可能不同，看卡片上显示的那一版
+    const grouped = list => [...new Set(list.map(key))].map(k => best(list.filter(p => key(p) === k)))
+    const cards = grouped(kept(search(every, s.find, s.names, s.tags))).filter(p => !s.tongue || p.languages?.includes(s.tongue))
     cards.sort((a, b) => !!s.plugins.find(x => x.name === a.name) - !!s.plugins.find(x => x.name === b.name))
-    const only = (text, name) => button(text, () => { Object.assign(s, { from: name, tag: '', page: 1, ask: null }) }, { key: name, 'aria-pressed': (one?.name ?? '') === name, disabled: false })
+    const only = (text, name) => button(text, () => { Object.assign(s, { from: name, tag: '', tongue: '', page: 1, ask: null }) }, { key: name, 'aria-pressed': (one?.name ?? '') === name, disabled: false })
     return [
       find(t('find.market')),
       live.length > 1 && h('div', { class: 'eave-tags', role: 'group', 'aria-label': t('word.source') }, [only(t('source.all'), ''), ...live.map(x => only(from(x.name), x.name))]),
       one && h('p', { class: ['eave-state', { 'eave-bad': one.state === 'bad' }] }, state(one)),
       pick(every),
+      speaks(grouped(every)),
       cards.length ? h('div', { class: 'eave-market' }, pages(cards, card)) : h('p', { class: 'none' }, s.list.length ? t('none.match') : t('none.market')),
       chosen.length > 0 && h('div', { class: 'eave-chosen', role: 'group', 'aria-label': t('chosen') }, [
         h('span', { role: 'status' }, t('chosen.n', { n: chosen.length })), button(t('chosen.clear'), () => { s.picked = {} }), button(t('chosen.install'), () => together(chosen), { class: 'eave-main' })
@@ -452,7 +460,7 @@ export const createPage = (host, options = {}) => {
       ])))
     ]
   }
-  const tab = (text, name) => button(text, () => { Object.assign(s, { tab: name, ask: null, tag: '', find: '', page: 1, open: '' }); say('') }, { 'aria-pressed': s.tab === name, disabled: false })
+  const tab = (text, name) => button(text, () => { Object.assign(s, { tab: name, ask: null, tag: '', tongue: '', find: '', page: 1, open: '' }); say('') }, { 'aria-pressed': s.tab === name, disabled: false })
   return page('manager', () => t('page.title'), {
     load, leave: () => { gone = true },
     enter: k => {

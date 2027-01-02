@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from eavekit import PROTOCOL, icon
 from make import ICON, framework, wheel
 
-from eavekit_manager.bundle import Refused, Source, about, fetch, fetch_bundle, fits, framework_want, pack, publish, read_index
+from eavekit_manager.bundle import Refused, Source, about, fetch, fetch_bundle, fits, framework_want, languages, pack, publish, read_index
 
 
 def remake(data: bytes, change=None, add=None, told=None) -> bytes:
@@ -47,6 +47,25 @@ def test_tags_are_listed_but_not_in_the_bundle(shop):
         shop.put("0.2.0", tags="内容")
     shop.put("0.3.0")
     assert [r["tags"] for r in read_index(shop.source)["plugins"]] == [["内容", "工具"], []]
+
+
+def test_languages_come_from_both_halves(shop):
+    """两边都翻译完整的才算，说不准的不写。plugin.json 里没有，旧版照样能装。"""
+    shop.put("0.1.0")
+    data = (shop.folder / "notes-0.1.0.eave").read_bytes()
+    zh, en, half = b'{"a": "x", "b": "y"}', b'{"a": "A", "b": "B"}', b'{"a": "A", "b": ""}'
+
+    def spoken(back, front):
+        return languages(remake(data, add={**{f"py/eavekit_notes/locales/{k}.json": x for k, x in back.items()}, **{f"web/locales/{k}.json": x for k, x in front.items()}}))
+
+    both = {"en": en, "zh-CN": zh, "ja": en}
+    assert spoken(both, both) == ["zh-CN", "en", "ja"] and spoken({"zh-CN": zh}, both) == ["zh-CN"]
+    assert spoken({**both, "en": half}, {"zh-CN": zh, "en": en}) == ["zh-CN"] == spoken({**both, "en": b"["}, {"zh-CN": zh, "en": en, "x_y": en})
+    assert spoken({}, {}) == spoken(both, {}) == spoken({}, both) == spoken({"en": en}, {"en": en}) == spoken({"zh-CN": b"[]"}, both) == []
+    put = remake(data, add={f"{top}/locales/{k}.json": x for top in ("py/eavekit_notes", "web") for k, x in both.items()}, told={"version": "0.2.0"})
+    (shop.folder / "notes-0.2.0.eave").write_bytes(put)
+    shop.publish()
+    assert "languages" not in about(put) and [r.get("languages") for r in read_index(shop.source)["plugins"]] == [None, ["zh-CN", "en", "ja"]]
 
 
 def test_icons_are_listed_clean_and_not_in_the_bundle(shop):

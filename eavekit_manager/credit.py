@@ -37,6 +37,12 @@ def tongues(told: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
+def languages(told: Any) -> list[str]:
+    """清单里写的界面语言，例如 ["zh-CN", "en"]。以前的清单没有，写得不对的整个不要，都是空的。"""
+    fine = isinstance(told, list) and len(told) <= MOST and all(isinstance(x, str) and TONGUE.fullmatch(x) for x in told)
+    return list(dict.fromkeys(told)) if fine else []
+
+
 def tag_names(told: Any) -> dict[str, dict[str, str]]:
     """清单里的标签表，{标签: {语言: 名称}}，顺序就是显示的顺序。"""
     fine = {k: x for k, x in list(told.items())[:50] if _line(k, 12) and isinstance(x, dict)} if isinstance(told, dict) else {}

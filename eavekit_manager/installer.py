@@ -29,7 +29,7 @@ from packaging.version import Version
 from . import command, official, shots
 from .boot import CORE, built_in, usable
 from .bundle import FRAMEWORK, NAME, VERSION, Refused, Source, about, fetch, fetch_bundle, fits, taken
-from .credit import credit, tag_names, tongues, wrote
+from .credit import credit, languages, tag_names, tongues, wrote
 from .runner import BOOT
 from .shops import CALLED, LINK, Shops, Stranger, is_key, mark
 from .site import site
@@ -166,7 +166,8 @@ class Installer:
                     soft.append(T("fits.framework", want=str(ours).removeprefix(FRAMEWORK).strip(), have=self._seen["framework"]))
                 keep = ("name", "version", "title", "about", "notes", "project", "essential", "depends", "suggests", "needs", "uses", "provides")
                 drawn = x.row.get("icon", "")  # 以前的来源没有标签和图标
-                shown = {"tags": self._tags(x.row), "i18n": tongues(x.row.get("i18n")), "icon": icon.clean(drawn) if isinstance(drawn, str) else ""}
+                shown = {"tags": self._tags(x.row), "i18n": tongues(x.row.get("i18n")), "languages": languages(x.row.get("languages")),
+                         "icon": icon.clean(drawn) if isinstance(drawn, str) else ""}
                 if x is mine[0]:  # 截图只放最新一版的
                     pictures |= dict.fromkeys(shots.listed(x.row), source)
                     shown["shots"] = shots.listed(x.row)
