@@ -187,5 +187,11 @@
   "fail.cut_before": "操作中断，未做任何更改",
   "back.opened": "{why}。服务曾启动过，可能已产生新数据，因此未自动回退，将每分钟重试启动。请在服务器上处理",
   "back.stuck": "{why}。服务无法停止，数据库未更改。请在服务器上处理",
-  "back.lost": "{why}。数据库恢复失败，服务已停止"
+  "back.lost": "{why}。数据库恢复失败，服务已停止",
+  "log.source": "{url}，公钥 {key}",
+  "log.key": "公钥 {key}",
+  "log.install": "{plugins}{forced, select, yes {，强制安装} other {}}，{mark}",
+  "log.remove": "{plugins}{purge, select, yes {，同时删除数据} other {}}",
+  "log.along": "一起停用 {plugins}",
+  "log.because": "依赖 {name}，一起停用"
 }

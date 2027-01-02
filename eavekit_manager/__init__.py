@@ -2,6 +2,7 @@
 
 它只能看安装的一方写好的清单、开关插件、留一张条子；真正动手的是 installer.py，那边自己核对签名。"""
 
+import json
 import re
 import time
 from collections.abc import Iterable, Mapping
@@ -23,6 +24,9 @@ from .store import MANY, Store, read, write
 from .text import T, named, unpack
 
 __all__ = ["LiveKit", "Manager"]
+
+# 官方插件的英文名称、说明、关键词，和标签的英文名。没连上官方来源时用，连上了以清单为准。内容和 awesome-eavekit 的 words.toml、tags.toml 一样
+KNOWN = json.loads((Path(__file__).parent / "known.json").read_text("utf-8"))
 
 
 class One(BaseModel):
@@ -79,7 +83,7 @@ class Manager(Plugin):
     about = "安装、更新、停用和卸载插件，失败时自动回退"
     tags = ("后台",)
     protocol = "0.1"
-    version = "0.9.7"
+    version = "0.9.8"
     project = "eavekit/eavekit-plugin-manager"
     essential = True
     needs = ("step_up",)
@@ -114,9 +118,13 @@ class Manager(Plugin):
             pass
         return self._credits[1]
 
+    def _other(self, p: Plugin) -> dict[str, Any]:
+        """其他语言的名称、说明和关键词。清单里没有的，官方插件用自带的那份。"""
+        return self._listed().get(p.name, {}).get("i18n") or KNOWN["plugins"].get(p.project) or {}
+
     def _named(self, p: Plugin, about: str = "") -> tuple[str, str]:
         """名称和说明，能换语言。先看插件自己写的，没有就看清单里的。"""
-        other, mine = {"i18n": self._listed().get(p.name, {}).get("i18n")}, i18n.about(p)
+        other, mine = {"i18n": self._other(p)}, i18n.about(p)
         return named({**other, "title": mine[0]}), named({**other, "about": mine[1] or about}, "about")
 
     def _here(self) -> dict:
@@ -204,7 +212,7 @@ class Manager(Plugin):
             def shown(p, about):
                 """名称、说明，和各种语言写的，搜索时哪种都能找到。"""
                 title, about = self._named(p, about)
-                more = dict(self._listed().get(p.name, {}).get("i18n") or {})
+                more = dict(self._other(p))
                 for k in kit.host.languages:
                     more[k] = {**more.get(k, {}), "title": i18n.local(title, k), "about": i18n.local(about, k)}
                 return {"title": title, "about": about, "i18n": _tongues(title, about, more)}
@@ -251,7 +259,9 @@ class Manager(Plugin):
             there = unpack(read(self.store.root / "available.json", nothing)) if self.store else nothing
             rows = [{**r, "title": named(r), "about": named(r, "about"), "i18n": _tongues(r["title"], r["about"], r.get("i18n") or {})}
                     for r in there["plugins"]]
-            return i18n.local({**there, "plugins": rows, "github": line, "capabilities": CAPABILITIES})
+            names = there.get("tag_names") or {}
+            names = {**names, **{k: x for k, x in KNOWN["tags"].items() if k not in names}}
+            return i18n.local({**there, "plugins": rows, "tag_names": names, "github": line, "capabilities": CAPABILITIES})
 
         @api.post("/refresh", status_code=202)
         def refresh(me=use):
@@ -280,7 +290,7 @@ class Manager(Plugin):
         @api.post("/sources", status_code=202)
         def add_source(body: Shop, request: Request, me=change, db=db_):
             """加一个来源，要刚验证过身份。只是能看到里面的插件，作者另外信任"""
-            detail = f"{body.url}，公钥 {body.key}"  # i18n: 操作记录，存中文
+            detail = T("log.source", url=body.url, key=body.key)
             return shop(db, me, request, "source-add", T("verify.source_add", name=body.name), body.name, detail, url=body.url, key=body.key)
 
         @api.post("/sources/{name}/{turn}", status_code=202)
@@ -292,7 +302,7 @@ class Manager(Plugin):
         @api.post("/authors", status_code=202)
         def add_author(body: Author, request: Request, me=change, db=db_):
             """登记一个作者的公钥，以后这个人签过名的都能装，要刚验证过身份"""
-            return shop(db, me, request, "author-add", T("verify.author_add", name=body.name), body.name, f"公钥 {body.key}", key=body.key)  # i18n: 操作记录，存中文
+            return shop(db, me, request, "author-add", T("verify.author_add", name=body.name), body.name, T("log.key", key=body.key), key=body.key)
 
         @api.post("/authors/{mark}/remove", status_code=202)
         def drop_author(mark: Annotated[str, Path_(pattern=r"^[0-9a-f]{4}(-[0-9a-f]{4}){3}$")], request: Request, me=change, db=db_):
@@ -323,7 +333,7 @@ class Manager(Plugin):
             every = [T("named", title=x["title"], version=x["version"]) for x in got["items"]]
             opens = [x["name"] for x in got["opens"]]
             slip = {k: got[k] for k in ("name", "version", "source", "force", "digest")} | {"more": got.get("more", [])}
-            detail = f"{'、'.join(every)}{'，强制安装' if got['versions'] else ''}，{got['digest'][:12]}"  # i18n: 操作记录，存中文
+            detail = T("log.install", plugins=every, forced="yes" if got["versions"] else "no", mark=got["digest"][:12])
             return self._ask(db, me, request, "plugin.install", T("verify.install", plugins=every), detail, opens, do="install", **slip)
 
         @api.post("/{name}/remove", status_code=202)
@@ -339,7 +349,7 @@ class Manager(Plugin):
             if set(body.also) - set(self._lone(name)):
                 raise Refuse(T("remove.used"), 409)
             every = [name, *body.also]
-            detail = f"{'、'.join(every)}{'，同时删除数据' if body.purge else ''}"  # i18n: 操作记录，存中文
+            detail = T("log.remove", plugins=every, purge="yes" if body.purge else "no")
             return self._ask(db, me, request, "plugin.remove", T("verify.purge" if body.purge else "verify.remove", plugins=every), detail, (),
                              do="remove", name=name, also=body.also, purge=body.purge)
 
@@ -357,9 +367,9 @@ class Manager(Plugin):
                 kit.may_switch(name, on, also)  # 先看能不能停，免得白验证一次身份
                 host.step_up(db, request, me, T("verify.off", plugins=[name, *also]))
             kit.switch(db, name, on, also)  # 拿到锁再核对一遍，这次为准
-            host.audit(db, me, f"plugin.{'on' if on else 'off'}", name, f"一起停用 {'、'.join(also)}" if also else "", request)  # i18n: 操作记录，存中文
+            host.audit(db, me, f"plugin.{'on' if on else 'off'}", name, T("log.along", plugins=also) if also else "", request)
             for x in also:
-                host.audit(db, me, "plugin.off", x, f"依赖 {name}，一起停用", request)  # i18n: 操作记录，存中文
+                host.audit(db, me, "plugin.off", x, T("log.because", name=name), request)
             db.commit()
             kit.refresh()
             return {"ok": True}
