@@ -56,7 +56,7 @@ def pack(what: Mapping[str, Any]) -> dict[str, Any]:
     """写进文件以前调：said 是 [在哪里, {语言: 文字}]，一条能换语言的文字一项。"""
     def walk(x: Any, at: tuple[Any, ...]) -> Iterator[list[Any]]:
         if isinstance(x, i18n.Text):
-            have = x.words if isinstance(x, Words) else x.catalog
+            have = x.words if hasattr(x, "words") else x.catalog
             if other := {k: text for k in have if k != i18n.SOURCE and (text := x.to(k)) != x}:
                 yield [at, other]
         elif isinstance(x, Mapping):
