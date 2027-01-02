@@ -1,11 +1,11 @@
 {
   "name": "eavekit-manager-web",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
   "exports": { ".": "./index.js", "./page.js": "./page.js", "./page.css": "./page.css" },
-  "files": ["index.js", "page.js", "parts.js", "page.css"],
-  "peerDependencies": { "vue": "^3.5.0", "eavekit-web": "^0.1.23" },
+  "files": ["index.js", "page.js", "parts.js", "text.js", "page.css", "locales"],
+  "peerDependencies": { "vue": "^3.5.0", "eavekit-web": "^0.1.32" },
   "scripts": { "test": "node --test" }
 }

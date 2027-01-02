@@ -18,5 +18,5 @@ HEALTH = "/_eavekit/health"
 def site(module: str) -> ModuleType:
     got = importlib.import_module(module)
     if lack := [n for n in ("make_kit", "make_app", "owner_engine", "backup", "restore") if not callable(getattr(got, n, None))]:
-        raise SystemExit(f"{module} 里缺 {'、'.join(lack)}")
+        raise SystemExit(f"{module} 里缺 {'、'.join(lack)}")  # i18n: 命令行
     return got

@@ -1,12 +1,12 @@
 [project]
 name = "eavekit-manager"
-version = "0.9.5+eave"  # 发版改这里、插件类里的 version、web/package.json、CHANGELOG.md 和 README.md 的升级记录，测试会核对
+version = "0.9.6+eave"  # 发版改这里、插件类里的 version、web/package.json、CHANGELOG.md 和 README.md 的升级记录，测试会核对
 description = "安装、更新、停用和卸载插件，失败时自动回退"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["eavekit>=0.1.23,<0.2", "cryptography>=42", "packaging>=24", "uvicorn>=0.30"]
+dependencies = ["eavekit>=0.1.32,<0.2", "cryptography>=42", "packaging>=24", "uvicorn>=0.30"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27", "psycopg[binary]>=3.2"]
@@ -19,10 +19,10 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["eavekit_manager"]
+packages = ["eavekit_manager", "eavekit_manager.locales"]
 
 [tool.setuptools.package-data]
-eavekit_manager = ["icon.svg", "lines.json", "shots/*"]
+eavekit_manager = ["icon.svg", "lines.json", "locales/*.json", "shots/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

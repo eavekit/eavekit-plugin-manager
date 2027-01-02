@@ -16,6 +16,8 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
+from .text import pack, unpack
+
 SMALL = 64 * 1024
 MANY = 20  # 一次最多点名装几个
 FRESH = 300  # 确认过的事，过这么多秒还没人做就作废
@@ -217,10 +219,10 @@ class Store:
         return slip["id"]
 
     def planned(self) -> dict[str, Any]:
-        return read(self.root / "plan.json", {})
+        return unpack(read(self.root / "plan.json", {}))
 
     def tell(self, **what: Any) -> None:
-        write(self.root / "result.json", what)
+        write(self.root / "result.json", pack(what))
 
     def told(self) -> dict[str, Any]:
-        return read(self.root / "result.json", {})
+        return unpack(read(self.root / "result.json", {}))

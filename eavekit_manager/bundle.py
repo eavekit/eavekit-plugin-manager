@@ -33,6 +33,7 @@ from packaging.version import Version
 
 from . import shots
 from .credit import wrote
+from .text import T, reason
 
 NAME, VERSION = re.compile(r"[a-z][a-z0-9_]{0,39}"), re.compile(r"\d{1,6}\.\d{1,6}\.\d{1,6}")
 MODULE = re.compile(r"[a-z][a-z0-9_]*:[A-Za-z][A-Za-z0-9_]*")
@@ -67,11 +68,11 @@ class Source:
         """只有官方那几把公钥的来源才叫官方，站点自己写的叫自己的名字。"""
         from . import official
 
-        return self.title or ("官方来源" if self.key in official.KEYS else self.name)
+        return self.title or (T("source.official") if self.key in official.KEYS else self.name)
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"https://.+|file:///.+|http://127\.0\.0\.1(:\d+)?(/.*)?", self.url):
-            raise ValueError(f"来源 {self.name} 的地址要用 https:// 或 file://")
+            raise ValueError(f"来源 {self.name} 的地址要用 https:// 或 file://")  # i18n: 配置文件写错
 
 
 def fetch(url: str, most: int = MOST) -> bytes:
@@ -80,9 +81,9 @@ def fetch(url: str, most: int = MOST) -> bytes:
         with urllib.request.urlopen(url, timeout=20) as r:  # noqa: S310  地址只来自配置文件
             data = r.read(most + 1)
     except http.client.HTTPException as e:
-        raise OSError(f"下载不完整：{type(e).__name__}") from e
+        raise OSError(T("net.cut", what=type(e).__name__)) from e
     if len(data) > most:
-        raise Refused("文件过大")
+        raise Refused(T("net.large"))
     return data
 
 
@@ -93,7 +94,7 @@ def _logged(log: str, version: str) -> str:
     """CHANGELOG.md 里这一版写了什么，没写就是空。页面照原样显示文字，所以小标题去掉星号。早先框架的是一段一版。"""
     if got := re.search(rf"^## +{re.escape(version)}(?![\w.])[^\n]*\n(.*?)(?=^## |\Z)", log, re.M | re.S):
         return re.sub(r"^\*\*(.+?)\*\*$", r"\1", got[1].strip(), flags=re.M)
-    ours = re.search(rf"^框架 {re.escape(version)}(?![\w.])[^：\n]*：(.+)$", log, re.M)
+    ours = re.search(rf"^框架 {re.escape(version)}(?![\w.])[^：\n]*：(.+)$", log, re.M)  # i18n: 更新日志里的写法
     return ours[1].strip() if ours else ""
 
 
@@ -103,9 +104,9 @@ def _whats_new(readme: str, version: str, log: str = "") -> str:
         return new
     got = re.search(rf"^### +{re.escape(version)}(?![\w.])[^\n]*\n(.*?)(?=^#{{2,3}} |\Z)", readme, re.M | re.S)
     if not got or not (told := got[1].strip()):
-        raise Refused(f"更新日志和说明的升级记录里都没有写 {version} 改了什么")
+        raise Refused(f"更新日志和说明的升级记录里都没有写 {version} 改了什么")  # i18n: 命令行
     if "](CHANGELOG.md)" in told and "\n" not in told:  # 只有一句链接，在后台点不开
-        raise Refused(f"{version} 的更新内容写在 CHANGELOG.md 里，要用 --notes 给它")
+        raise Refused(f"{version} 的更新内容写在 CHANGELOG.md 里，要用 --notes 给它")  # i18n: 命令行
     return told
 
 
@@ -126,7 +127,7 @@ def pack(wheel: Path, web: Path | None = None, notes: Path | None = None) -> tup
     points.optionxform = str  # type: ignore[assignment,method-assign]
     points.read_string(inside.get(f"{info}/entry_points.txt", b"").decode("utf-8"))
     if not points.has_section("eavekit.plugins") or len(points["eavekit.plugins"]) != 1:
-        raise Refused('安装包没有说插件类在哪，pyproject.toml 里要写一条 [project.entry-points."eavekit.plugins"]')
+        raise Refused('安装包没有说插件类在哪，pyproject.toml 里要写一条 [project.entry-points."eavekit.plugins"]')  # i18n: 命令行
     name, module = next(iter(points["eavekit.plugins"].items()))
     home, _, kind = module.partition(":")
     files = {f"py/{n}": data for n, data in inside.items() if not n.startswith(f"{info}/")}
@@ -136,7 +137,7 @@ def pack(wheel: Path, web: Path | None = None, notes: Path | None = None) -> tup
         raise Refused(str(e)) from None
     version = told["Version"].split("+")[0]
     if (const.get("name"), const.get("version")) != (name, version):
-        raise Refused(f"入口点和安装包写的是 {name} {version}，代码里是 {const.get('name')} {const.get('version')}")
+        raise Refused(f"入口点和安装包写的是 {name} {version}，代码里是 {const.get('name')} {const.get('version')}")  # i18n: 命令行
     readme = str(told.get_payload())
     if web:
         with tarfile.open(web) as t:
@@ -148,7 +149,7 @@ def pack(wheel: Path, web: Path | None = None, notes: Path | None = None) -> tup
     if why := written.bad_tags(const.get("tags", ())):
         raise Refused(why)
     if not const.get("project"):
-        raise Refused(f"插件 {name} 要写 project，比如 project = \"组织/仓库\"")
+        raise Refused(f"插件 {name} 要写 project，比如 project = \"组织/仓库\"")  # i18n: 命令行
     told_here |= {"project": const.get("project", ""), "essential": const.get("essential", False), **{k: list(const.get(k, ())) for k in written.LISTS}}
     return _finish(told_here, told, files, readme)
 
@@ -156,12 +157,12 @@ def pack(wheel: Path, web: Path | None = None, notes: Path | None = None) -> tup
 def _framework(told: Any, code: str, notes: Path | None) -> dict[str, Any]:
     """框架自己也是一个包，只是没有插件类。"""
     if notes is None:
-        raise Refused("打框架的包要用 --notes 给它的 CHANGELOG.md")
+        raise Refused("打框架的包要用 --notes 给它的 CHANGELOG.md")  # i18n: 命令行
     got = re.search(r"^PROTOCOL = \((\d+), (\d+)\)", code, re.M)
     if not got:
-        raise Refused("没有在 protocol.py 里找到协议版本")
+        raise Refused("没有在 protocol.py 里找到协议版本")  # i18n: 命令行
     version = told["Version"].split("+")[0]
-    return {"name": "eavekit", "version": version, "title": "屋檐框架", "protocol": f"{got[1]}.{got[2]}", "module": "eavekit:Kit",
+    return {"name": "eavekit", "version": version, "title": "屋檐框架", "protocol": f"{got[1]}.{got[2]}", "module": "eavekit:Kit",  # i18n: 存着的名称
             "notes": _whats_new("", version, notes.read_text("utf-8")), "project": FRAMEWORK, "essential": True, **{k: [] for k in written.LISTS}}
 
 
@@ -185,7 +186,7 @@ def publish(folder: Path, key: Ed25519PrivateKey, days: float = 90) -> int:
         data = file.read_bytes()
         told = about(data)
         if (which := (told["name"], told["version"])) in seen:
-            raise Refused(f"有两个 {told['name']} {told['version']}")
+            raise Refused(f"有两个 {told['name']} {told['version']}")  # i18n: 命令行
         seen.add(which)
         shown = {"tags": tags(data), "icon": picture(data), "shots": list(mine := shots.inside(data))}
         if who := authors(data):
@@ -196,7 +197,7 @@ def publish(folder: Path, key: Ed25519PrivateKey, days: float = 90) -> int:
     for row in rows:
         before = next((r for r in old["plugins"] if (r["name"], r["version"]) == (row["name"], row["version"])), row)
         if before["sha256"] != row["sha256"]:
-            raise Refused(f"{row['name']} {row['version']} 发过了，内容却不一样。要改就发新的版本")
+            raise Refused(f"{row['name']} {row['version']} 发过了，内容却不一样。要改就发新的版本")  # i18n: 命令行
     for name, it in pictures.items():
         (folder / "shots").mkdir(exist_ok=True)
         (folder / "shots" / name).write_bytes(it)
@@ -228,7 +229,7 @@ def signed(data: bytes, sign: bytes) -> str:
         raw = base64.b64decode(got["key"], validate=True)
         Ed25519PublicKey.from_public_bytes(raw).verify(base64.b64decode(got["sign"], validate=True), _mark(data))
     except (InvalidSignature, ValueError, KeyError, TypeError, RecursionError) as e:
-        raise Refused("插件包签名不匹配，可能已被篡改") from e
+        raise Refused(T("pack.signature")) from e
     return base64.b64encode(raw).decode()
 
 
@@ -238,25 +239,25 @@ def about(data: bytes) -> dict[str, Any]:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             files = z.infolist()
             if sum(f.file_size for f in files) > MOST or len(files) > FILES:
-                raise Refused("插件包过大")
+                raise Refused(T("pack.large"))
             if len({f.filename.lower() for f in files}) != len(files):
-                raise Refused("插件包包含重名文件")
+                raise Refused(T("pack.twice"))
             for f in files:
                 top, _, rest = f.filename.partition("/")
                 fine = PATH.fullmatch(f.filename) and (f.filename in ("plugin.json", "README.md") or top in ("py", "web") and rest)
                 if not fine or (f.external_attr >> 16) & 0o170000 not in (0, 0o100000):
-                    raise Refused(f"插件包包含不允许的文件：{f.filename}")
+                    raise Refused(T("pack.file", file=f.filename))
             if z.testzip():  # 每个文件都解开核对一遍，后面再读就不会出错
-                raise Refused("插件包已损坏")
+                raise Refused(T("pack.broken"))
             told = json.loads(z.read("plugin.json"))
             if not isinstance(told, dict) or told.get("format") != 2 or set(told) != FIELDS or not isinstance(told["module"], str) or not MODULE.fullmatch(told["module"]):
-                raise Refused("plugin.json 格式错误")
+                raise Refused(T("pack.format"))
             _well_written(told)
             home = told["module"].partition(":")[0]
             if {f.filename.split("/")[1] for f in files if f.filename.startswith("py/")} != {home} or f"py/{home}/__init__.py" not in z.namelist():
-                raise Refused(f"py/ 里只能有它自己的包 {home}")
+                raise Refused(T("pack.others", package=home))
     except (zipfile.BadZipFile, KeyError, ValueError, NotImplementedError, RuntimeError, zlib.error, lzma.LZMAError, EOFError, OSError) as e:
-        raise Refused("不是有效的插件包") from e
+        raise Refused(T("pack.invalid")) from e
     return told
 
 
@@ -293,21 +294,21 @@ def _well_written(told: dict[str, Any]) -> None:
     try:
         texts = [told[k] for k in LISTED - {*LISTS, "essential"}] + [x for k in LISTS for x in (told[k] if isinstance(told[k], list) else [None])]
         if not all(isinstance(x, str) for x in texts) or not isinstance(told["essential"], bool):
-            raise Refused("插件信息格式错误")
+            raise Refused(T("pack.info"))
         "".join(texts).encode()  # 半个字的，存不进文件
         if not NAME.fullmatch(told["name"]) or not VERSION.fullmatch(told["version"]) or not re.fullmatch(r"\d{1,6}\.\d{1,6}", told["protocol"]):
-            raise Refused("插件名称或版本格式错误")
+            raise Refused(T("pack.name"))
         if told["project"] and not wants.PROJECT.fullmatch(told["project"]):
-            raise Refused(f"{told['name']} 的 project 格式应为“组织/仓库”")
+            raise Refused(T("pack.project", name=told["name"]))
         SpecifierSet(told["python"])
         for line in told["requires"]:
             Requirement(line)
         for line in (*told["depends"], *told["suggests"]):
             wants.parse(line)
     except (KeyError, UnicodeEncodeError) as e:
-        raise Refused("插件信息格式错误") from e
+        raise Refused(T("pack.info")) from e
     except (InvalidRequirement, InvalidSpecifier, ValueError) as e:
-        raise Refused(f"{told['name']} {told['version']} 的依赖格式错误：{e}".splitlines()[0]) from e
+        raise Refused(T("pack.depends", name=told["name"], version=told["version"], why=f"{e}".partition("\n")[0])) from e
 
 
 def _signer(keys: Sequence[str], sign: bytes, body: bytes) -> str:
@@ -327,11 +328,11 @@ def read_index(source: Source, last_serial: int = 0, get: Callable[[str], bytes]
     try:
         body, sign = get(f"{source.url}/index.json"), get(f"{source.url}/index.sig")
     except OSError as e:
-        raise Refused(str(e) if isinstance(e, Inside) else f"无法连接来源 {source.called}") from e
+        raise Refused(reason(e) if isinstance(e, Inside) else T("index.offline", source=source.called)) from e
     try:
         key = _signer((source.key, *later), sign, body)
     except (InvalidSignature, ValueError) as e:
-        raise Refused(f"来源 {source.called} 的清单签名无效，可能已被篡改") from e
+        raise Refused(T("index.signature", source=source.called)) from e
     try:
         got = json.loads(body)
         if not isinstance(got["until"], int) or not isinstance(got["serial"], int):
@@ -341,29 +342,29 @@ def read_index(source: Source, last_serial: int = 0, get: Callable[[str], bytes]
             if not re.fullmatch(r"[a-z0-9_.-]+\.eave", row["file"]) or not re.fullmatch(r"[0-9a-f]{64}", row["sha256"]):
                 raise ValueError
     except Refused as e:
-        raise Refused(f"来源 {source.called} 的清单有问题：{e}") from e
+        raise Refused(T("index.wrong", source=source.called, why=reason(e))) from e
     except (ValueError, KeyError, TypeError) as e:
-        raise Refused(f"来源 {source.called} 的清单格式错误") from e
+        raise Refused(T("index.format", source=source.called)) from e
     if got["until"] < time.time():
-        raise Refused(f"来源 {source.called} 的清单已过期")
+        raise Refused(T("index.expired", source=source.called))
     if key == source.key and got["serial"] < last_serial:
-        raise Refused(f"来源 {source.called} 的清单比上次获取的更旧")
+        raise Refused(T("index.older", source=source.called))
     return {**got, "key": key}
 
 
 def fetch_bundle(source: Source, listed: dict[str, Any], name: str, version: str, get: Callable[[str], bytes] = fetch) -> bytes:
     row = next((r for r in listed["plugins"] if (r["name"], r["version"]) == (name, version)), None)
     if not row:
-        raise Refused(f"来源 {source.called} 中没有 {name} {version}")
+        raise Refused(T("index.missing", source=source.called, name=name, version=version))
     try:
         data = get(f"{source.url}/{row['file']}")
     except OSError as e:
-        raise Refused(f"无法从 {source.called} 下载 {name} {version}") from e
+        raise Refused(T("pack.download", source=source.called, name=name, version=version)) from e
     if hashlib.sha256(data).hexdigest() != row["sha256"]:
-        raise Refused("插件包与清单不一致，可能已被篡改")
+        raise Refused(T("pack.hash"))
     told = about(data)
     if any(told[k] != row[k] for k in LISTED):
-        raise Refused("插件包信息与清单不一致")
+        raise Refused(T("pack.differs"))
     return data
 
 
@@ -394,10 +395,10 @@ def fits(told: Mapping[str, Any], protocol: Sequence[int]) -> tuple[list[str], l
     所有插件共用站点的环境，所以只看现有的包够不够，不替它另外装。"""
     hard, soft = [], []
     if not speaks(told["protocol"], protocol):
-        soft.append(f"需要协议 {told['protocol']}，当前为 {protocol[0]}.{protocol[1]}")
+        soft.append(T("fits.protocol", want=told["protocol"], have=f"{protocol[0]}.{protocol[1]}"))
     python = ".".join(map(str, sys.version_info[:3]))
     if python not in SpecifierSet(told["python"]):
-        hard.append(f"需要 Python {told['python']}，当前为 {python}")
+        hard.append(T("fits.python", want=told["python"], have=python))
     for line in told["requires"]:
         need = Requirement(line)
         if need.name.lower() == "eavekit" or need.marker and not need.marker.evaluate():
@@ -405,10 +406,10 @@ def fits(told: Mapping[str, Any], protocol: Sequence[int]) -> tuple[list[str], l
         try:
             have = metadata.version(need.name)
         except metadata.PackageNotFoundError:
-            hard.append(f"需要 {need.name}，当前未安装，请先在站点中安装")
+            hard.append(T("fits.missing", package=need.name))
             continue
         if not need.specifier.contains(Version(have), prereleases=True):
-            hard.append(f"需要 {need.name}{need.specifier}，当前为 {have}，请先升级站点")
+            hard.append(T("fits.package", want=f"{need.name}{need.specifier}", have=have))
     return hard, soft
 
 

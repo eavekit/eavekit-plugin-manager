@@ -34,6 +34,7 @@ class Me:
 
 class Site(Host):
     capabilities = frozenset({"step_up"})
+    languages = ("zh-CN", "en")  # 开着哪些语言，每次请求按 Accept-Language 选
 
     def __init__(self):
         self._engine = owner_engine()
@@ -89,7 +90,7 @@ def make_app(kit):
     app = FastAPI(lifespan=life)
     app.include_router(kit.router(), prefix=PREFIX)
     app.get("/")(page)
-    app.get("/shell/{name}")(shell)
+    app.get("/shell/{name:path}")(shell)
     return app
 
 
@@ -109,14 +110,16 @@ def restore(name: str) -> None:
 
 # ---------------------------------------------------------------- 页面外壳
 
-IMPORTS = json.dumps({"imports": {"vue": "/shell/vue.js", "eavekit-web": "/shell/eavekit-web.js"}})
+IMPORTS = json.dumps({"imports": {"vue": "/shell/vue.js", "eavekit-web": "/shell/eavekit-web.js", "eavekit-web/i18n.js": "/shell/i18n.js"}})
 # import map 用哈希放行，不用开内联脚本
 ALLOW = f"'sha256-{base64.b64encode(hashlib.sha256(IMPORTS.encode()).digest()).decode()}'"
 POLICY = f"default-src 'none'; script-src 'self' {ALLOW}; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 FILES = {
     "shell.js": HERE / "shell.js", "shell.css": HERE / "shell.css",
     "index.js": HERE.parent / "web/index.js", "page.js": HERE.parent / "web/page.js", "parts.js": HERE.parent / "web/parts.js", "page.css": HERE.parent / "web/page.css",
+    "text.js": HERE.parent / "web/text.js", **{f"locales/{x}.json": HERE.parent / f"web/locales/{x}.json" for x in ("zh-CN", "en")},
     "vue.js": Path(os.environ.get("EXAMPLE_VUE", HERE / "vue.js")), "eavekit-web.js": Path(os.environ.get("EXAMPLE_WEB", HERE / "eavekit-web.js")),
+    "i18n.js": Path(os.environ.get("EXAMPLE_I18N", HERE / "i18n.js")),
 }
 
 
@@ -131,4 +134,5 @@ def page():
 def shell(name: str):
     if name not in FILES or not FILES[name].is_file():
         raise HTTPException(404)
-    return FileResponse(FILES[name], media_type="text/css" if name.endswith(".css") else "text/javascript", headers={"cache-control": "no-cache"})
+    kind = {"css": "text/css", "json": "application/json"}.get(name.rpartition(".")[2], "text/javascript")
+    return FileResponse(FILES[name], media_type=kind, headers={"cache-control": "no-cache"})

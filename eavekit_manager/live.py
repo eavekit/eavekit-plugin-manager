@@ -5,11 +5,11 @@ import logging
 import sys
 import threading
 import time
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from eavekit import VERSION, Kit, KitError, Plugin, wants
+from eavekit import VERSION, Kit, KitError, Plugin, Refuse, i18n, wants
 from eavekit.site import absent
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import Boolean, Column, MetaData, String, Table, insert, select, update
@@ -20,6 +20,7 @@ from starlette.requests import HTTPConnection
 from .boot import CORE
 from .bundle import FRAMEWORK, framework_want
 from .store import Store
+from .text import T
 
 log = logging.getLogger("eavekit.manager")
 meta = MetaData()
@@ -55,19 +56,16 @@ def load(store: Store, number: int | None = None) -> list[Plugin]:
             module, _, kind = told["module"].partition(":")
             plugin = getattr(importlib.import_module(module), kind)()
             if (plugin.name, plugin.version) != (name, which["version"]):
-                raise RuntimeError(f"代码里写的是 {plugin.name} {plugin.version}")
+                raise RuntimeError(f"代码里写的是 {plugin.name} {plugin.version}")  # i18n: 和框架的 KitError 一样，只有中文
         except Exception as e:  # noqa: BLE001
             plugin = absent(told, e)
         out.append(plugin)
     return out
 
 
-def _called(plugins: Iterable[Plugin]) -> str:
-    return "、".join(p.title or p.name for p in plugins)
-
-
 class LiveKit(Kit):
     keep = 1.0  # 隔多久看一次开关。几个进程各看各的，最多晚这么久
+    names: Callable[[Plugin], tuple[str, str]] = staticmethod(i18n.about)  # 插件给人看的名称和说明，插件管理会换成也认清单里的英文
 
     def __init__(self, host: Any, plugins: Iterable[Plugin] = (), provide: Any = None, replace: Any = None, *,
                  tolerate: bool | None = None, skippable: Collection[str] = (), force: Mapping[str, str] | None = None) -> None:
@@ -137,6 +135,9 @@ class LiveKit(Kit):
         self._running = False
         super().stop(patience)
 
+    def called(self, plugins: Iterable[Plugin]) -> list[str]:
+        return [self.names(p)[0] or p.name for p in plugins]
+
     # ---------------- 开关 ----------------
 
     def users_of(self, name: str) -> list[str]:
@@ -167,19 +168,19 @@ class LiveKit(Kit):
         """能不能开关，不能的抛 HTTPException。also 是确认过要一起停用的，和现在的情况不一样就不行。"""
         plugin = next((p for p in self.plugins if p.name == name), None)
         if plugin is None:
-            raise HTTPException(404, "插件未安装")
+            raise Refuse(T("plugin_none"), 404)
         if name in self.fixed:
-            raise HTTPException(422, "后台必需的插件，不能停用")
+            raise Refuse(T("turn.fixed"), 422)
         if on:
             if lack := self.lacks(plugin, off):
-                raise HTTPException(409, f"此插件依赖 {_called(p for p in self.plugins if p.name in lack)}，请先启用")
+                raise Refuse(T("turn.lacks", plugins=self.called(p for p in self.plugins if p.name in lack)), 409)
             return
         if kept := self.keeps(name, off):
-            raise HTTPException(422, f"{_called(kept)} 依赖此插件，且为后台必需，不能停用")
+            raise Refuse(T("turn.kept", plugins=self.called(kept)), 422)
         users = self.along(name, off)
         if {p.name for p in users} != set(also):
-            changed = "依赖情况已变化，请重新确认" if also else "请确认后再停用"
-            raise HTTPException(409, f"{_called(users)} 依赖此插件，也会被一起停用，{changed}" if users else changed)
+            changed = T("turn.changed" if also else "turn.confirm")
+            raise Refuse(T("turn.along", plugins=self.called(users), then=changed) if users else changed, 409)
 
     def switch(self, db: Session, name: str, on: bool, also: Collection[str] = ()) -> None:
         """不提交。停用时，also 要正好是 along() 里的那些，它们一起停用。"""
@@ -208,7 +209,8 @@ class LiveKit(Kit):
     def router(self) -> APIRouter:
         def gate(asked: HTTPConnection) -> None:
             if not self.is_on(self._homes[asked.scope["endpoint"]]):
-                raise HTTPException(503, "此插件已停用，请在“插件”中启用")
+                lang = i18n.pick(asked.headers.get("accept-language", ""), self.host.languages)  # 框架定下语言在这之后
+                raise HTTPException(503, T("turn.off").to(lang))
 
         out = APIRouter()
         out.include_router(super().router(), dependencies=[Depends(gate)])

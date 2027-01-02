@@ -10,6 +10,7 @@ from eavekit import wants
 
 from .boot import CORE, usable
 from .bundle import FRAMEWORK, Refused, fits, framework_want, speaks
+from .text import T, both, named
 
 SITE = "site"  # 写在站点里的，不归这里管。框架和插件管理自己例外，镜像里总有一份，后台能换成更新的
 
@@ -38,7 +39,7 @@ class Item:
         if ours := framework_want(told):
             lists["depends"] += (ours,)
         takes = (*told.get("needs", ()), *told.get("uses", ()))
-        return cls(told["name"], told["version"], source, told.get("title", ""), told.get("project", ""), **lists, takes=takes,
+        return cls(told["name"], told["version"], source, named(told), told.get("project", ""), **lists, takes=takes,
                    essential=bool(told.get("essential")), place=place, by=by, row=told)
 
     @property
@@ -76,11 +77,11 @@ def solve(target: Item, have: Iterable[Item], offers: Iterable[Item], replace: M
     for x in chosen.values():
         _same_plugin(x, by_name)
     forced = target if force else None
-    picks, why, seen = dict(chosen), dict.fromkeys(chosen, "所选插件"), set()
+    picks, why, seen = dict(chosen), dict.fromkeys(chosen, T("why.chosen")), set()
     while True:
         state = frozenset((k, x.version, x.source) for k, x in picks.items())
         if state in seen:
-            raise Refused("插件版本要求冲突：" + "、".join(f"{x.called} {x.version}" for x in picks.values()))
+            raise Refused(T("solve.conflict", plugins=[T("named", title=x.called, version=x.version) for x in picks.values()]))
         seen.add(state)
         now = {**old, **picks}
         asked: dict[str, list[tuple[Item, wants.Want]]] = {}
@@ -93,7 +94,7 @@ def solve(target: Item, have: Iterable[Item], offers: Iterable[Item], replace: M
         if short is None:
             break
         picks[short] = _choose(short, asked[short], now.get(short), old.get(short), chosen, forced, shelf, prefer, replace, protocol)
-        why[short] = "、".join(dict.fromkeys(x.called for x, _ in asked[short] if x.key in picks)) + " 的依赖"
+        why[short] = T("why.needed", plugins=list(dict.fromkeys(x.called for x, _ in asked[short] if x.key in picks)))
         _same_plugin(picks[short], by_name)
     order = _in_order(chosen, {**old, **picks}, replace)
     items = [(picks[k], why[k]) for k in order if k in picks]  # 中途挑过、最后用不上的，这里就没有了
@@ -114,23 +115,23 @@ def _met(want: wants.Want, now: Mapping[str, Item], replace: Mapping[str, str]) 
 def _same_plugin(x: Item, by_name: Mapping[str, Item]) -> None:
     there = by_name.get(x.name)
     if there and there.project and x.project and there.project != x.project:
-        raise Refused(f"已安装另一个名为 {x.name} 的插件（{there.project}），与 {x.project} 冲突")
+        raise Refused(T("solve.same_name", name=x.name, mine=there.project, other=x.project))
     if there and there.source not in (SITE, x.source):
-        raise Refused(f"{x.name} 是从 {there.shop} 安装的，如需改用 {x.shop} 请先卸载")
+        raise Refused(T("solve.other_source", name=x.name, mine=there.shop, other=x.shop))
 
 
 def _choose(project: str, asked: list[tuple[Item, wants.Want]], got: Item | None, old: Item | None, chosen: Mapping[str, Item],
             forced: Item | None, shelf: Mapping[str, list[Item]], prefer: Mapping[str, str], replace: Mapping[str, str], protocol: Sequence[int]) -> Item:
-    said = "，".join(f"{x.called} 需要 {w}" for x, w in asked)
+    said = T("solve.needs", all=[T("solve.need", title=x.called, want=str(w)) for x, w in asked])
     if project in chosen:
-        raise Refused(f"{said}，与 {chosen[project].version} 不兼容")
+        raise Refused(T("solve.chosen", needs=said, version=chosen[project].version))
     core = bool(got or old) and (got or old).name in CORE  # type: ignore[union-attr]
     if old and old.source == SITE and not core:
-        raise Refused(f"{said}，但内置版本为 {old.version}。请先更新站点")
+        raise Refused(T("solve.built_in", needs=said, version=old.version))
     source = old.source if old and old.source != SITE else prefer.get(project)
     offers = [x for x in shelf.get(project, []) if source in (None, x.source)]
     if len({x.source for x in offers}) > 1:
-        raise Refused(f"{'、'.join(sorted({x.shop for x in offers}))} 都提供 {project}，请停用其中一个来源，或在配置文件的 [prefer] 中指定来源")
+        raise Refused(T("solve.many_sources", sources=sorted({x.shop for x in offers}), project=project))
     if core:
         offers = [x for x in offers if usable(x.name, x.version)]
     rules = [w for x, w in asked if x != forced]
@@ -138,17 +139,24 @@ def _choose(project: str, asked: list[tuple[Item, wants.Want]], got: Item | None
     if old:
         fit = [x for x in fit if wants.number(x.version) >= wants.number(old.version)]  # 不为了别人把它换旧
     if not fit:
-        there = "、".join(sorted({x.version for x in offers}, key=wants.number)) or "无"
-        raise Refused(f"{said}。已添加的来源中没有兼容版本，可用版本：{there}{f'，已安装 {old.version}' if old else ''}")
+        there = sorted({x.version for x in offers}, key=wants.number) or [T("none")]
+        raise Refused(T("solve.no_version", needs=said, have=there, old=old.version if old else "", installed=bool(old)))
     fit.sort(key=lambda x: wants.number(x.version), reverse=True)
     good = next((x for x in fit if not sum(fits(x.row, protocol), [])), None)
     if good is None:
-        raise Refused(f"{said}，但 {fit[0].called} {fit[0].version} 无法安装：{'；'.join(sum(fits(fit[0].row, protocol), []))}")
+        raise Refused(T("solve.unfit", needs=said, title=fit[0].called, version=fit[0].version, why=both(sum(fits(fit[0].row, protocol), []))))
     for first in (k for k, v in replace.items() if v == project):  # 站点指定的替代，要真的顶得上
         lost = sorted({what for x in shelf.get(first, []) for what in x.provides} - set(good.provides))
         if lost:
-            raise Refused(f"{project} 不能替代 {first}，缺少 {'、'.join(lost)}")
+            raise Refused(T("solve.replace", project=project, first=first, lost=lost))
     return good
+
+
+def _circle(titles: Sequence[str]) -> str:
+    way = titles[0]
+    for x in titles[1:]:
+        way = T("solve.then", first=way, then=x)
+    return T("solve.circle", way=way)
 
 
 def _in_order(first: Iterable[str], now: Mapping[str, Item], replace: Mapping[str, str]) -> list[str]:
@@ -160,7 +168,7 @@ def _in_order(first: Iterable[str], now: Mapping[str, Item], replace: Mapping[st
         if key in out:
             return
         if key in path:
-            raise Refused("插件循环依赖：" + " → ".join(now[k].called for k in (*path[path.index(key):], key)))
+            raise Refused(_circle([now[k].called for k in (*path[path.index(key):], key)]))
         path.append(key)
         for want in map(wants.parse, now[key].depends):
             if (instead := replace.get(want.project, want.project)) in now:
@@ -195,8 +203,8 @@ def move_framework(target: Item, have: Iterable[Item], offers: Iterable[Item], r
             if newer:
                 picks[key] = max(newer, key=lambda y: wants.number(y.version))
             else:
-                needs = f"框架 {str(mine).removeprefix(FRAMEWORK).strip()}" if spoken else f"插件协议 {asked}"
-                stops[x.name] = (f"需要{needs}，来源中没有兼容 {target.version} 的版本", "")
+                want = str(mine).removeprefix(FRAMEWORK).strip() if spoken else asked
+                stops[x.name] = (T("stops.framework" if spoken else "stops.protocol", want=want, version=target.version), "")
     while True:  # 一起换新的那几个，自己的依赖和别人对它们的要求也要对得上，对不上就留在原来的版本，先停着
         now = {**{k: x for k, x in old.items() if x.name not in stops}, **{k: x for k, x in picks.items() if x.name not in stops}, target.key: target}
         bad = next(((x, w) for x in now.values() for w in map(wants.parse, x.depends) if not _met(w, now, replace)), None)
@@ -205,13 +213,12 @@ def move_framework(target: Item, have: Iterable[Item], offers: Iterable[Item], r
         x, w = bad
         instead = replace.get(w.project, w.project)
         there = next((y for y in old.values() if y.key == instead), None)
-        stops[x.name] = (f"需要 {w}", there.name if there and there.name in stops else "")
+        stops[x.name] = (T("stops.need", want=str(w)), there.name if there and there.name in stops else "")
         picks.pop(x.key, None)
     for x in old.values():
         if x.name in stops and (x.essential or {"login", "safety"} & set(x.provides) or x.source == SITE):
-            where = "，此插件为内置，请先更新站点" if x.source == SITE else "，停用后将无法使用后台"
-            raise Refused(f"暂时无法更新框架：{x.called} 将停用，{stops[x.name][0]}{where}")
-    items = [(target, "所选更新"), *((x, f"兼容框架 {target.version}") for x in picks.values() if x.name not in stops)]
+            raise Refused(T("stops.built_in" if x.source == SITE else "stops.needed", title=x.called, why=stops[x.name][0]))
+    items = [(target, T("why.update")), *((x, T("why.framework", version=target.version)) for x in picks.values() if x.name not in stops)]
     return Plan(items, [], stops, unsure)
 
 

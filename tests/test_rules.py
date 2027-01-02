@@ -13,7 +13,8 @@ ROOT = Path(__file__).parent.parent
 
 
 def test_easy_to_maintain(kit):
-    assert check.problems(kit) == []
+    # lines.py 是从别的项目抄来的工具，要改去源头改。它的报错只进日志，界面上的由 roads.py 说
+    assert [x for x in check.problems(kit) if not x.startswith("manager：lines.py:")] == []
 
 
 def test_same_version_everywhere():

@@ -1,5 +1,6 @@
 // 插件管理的前端逻辑。现成的页面在 page.js，站点也可以自己写。
 import { definePlugin } from 'eavekit-web'
+import { words } from './text.js'
 
 export const managerPlugin = ({ blocks = [] } = {}) => definePlugin({ name: 'manager', protocol: '0.1', blocks })
 
@@ -13,9 +14,9 @@ export const readSource = text => {
 
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 
-// host.api 见协议第 10 节。host.verify(做什么) 让人用通行密钥验证一次，成了返回真；后台要求重新验证（428）时调它
+// host.api 见协议第 10 节。host.verify(做什么) 让人用通行密钥验证一次，成了返回真；后台要求重新验证（428）时调它。host.lang 是现在的语言，不写就是中文
 export const createManager = (host, { wait = sleep } = {}) => {
-  const { api } = host
+  const { api } = host, t = words(host)
   const sure = async (what, run) => {
     try { return await run() } catch (e) {
       if (e.status !== 428 || !host.verify || !await host.verify(what)) throw e
@@ -33,7 +34,7 @@ export const createManager = (host, { wait = sleep } = {}) => {
         if (last.id === id) seen?.(last)
       } catch (e) { if (e.status && ![502, 503, 504].includes(e.status)) throw e }
     }
-    throw new Error('等待超时，请查看安装程序的日志')
+    throw new Error(t('wait.change'))
   }
   // 单子由安装的一方算，等到自己要的那张
   const planned = async ({ id }) => {
@@ -42,7 +43,7 @@ export const createManager = (host, { wait = sleep } = {}) => {
       if (got.id === id) return got
       await wait(300)
     }
-    throw new Error('检查超时，请查看安装程序的日志')
+    throw new Error(t('wait.plan'))
   }
   const change = async (what, path, body) => settled((await sure(what, () => api.post(path, body))).id)
   return {
@@ -50,41 +51,41 @@ export const createManager = (host, { wait = sleep } = {}) => {
     available: () => api.get('/manager/available'),
     refresh: () => api.post('/manager/refresh'),
     // 停用时，also 是确认过要一起停用的插件名，照 installed() 里这个插件的 along 给。不一样时后台回 409，什么都不动，重新读一遍再请人确认
-    turn: (name, on, title = name, also = []) => sure(`停用 ${title}`, () => api.post(`/manager/${name}/${on ? 'on' : 'off'}`, !on && also.length ? { also } : undefined)),
+    turn: (name, on, title = name, also = []) => sure(t('verify.off', { title }), () => api.post(`/manager/${name}/${on ? 'on' : 'off'}`, !on && also.length ? { also } : undefined)),
     // 先看单子：要一起动哪些。more 是一起装的另外几个 [{ name, version, source }]，一共最多 20 个。凑不齐时 state 是 refused，why 是原因
     plan: async ({ name, version, source, force = false, more = [] }) => {
       const got = await planned(await api.post('/manager/plan', { name, version, source, force, more }))
       // 安装的一方用镜像里自带的那份，可能比页面旧，只认得第一个
-      return got.state === 'ready' && (got.more?.length ?? 0) < more.length ? { ...got, state: 'refused', why: '更新站点后才能批量安装，目前请逐个安装' } : got
+      return got.state === 'ready' && (got.more?.length ?? 0) < more.length ? { ...got, state: 'refused', why: t('plan.one') } : got
     },
     // 贴一条安装命令或一个链接，也是先看单子。作者没信任过时 state 是 refused，author 里是他自己写的用户名、公钥和指纹，plan 也一样
     // author.shop 是还要添加的来源，author.drop 是要先移除的旧来源，author.was 是以前信任的、和这次不同的公钥指纹。用 welcome 一次做完
     link: async url => planned(await api.post('/manager/link', { url })),
-    addSource: ({ name, url, key }) => change(`添加来源 ${name}`, '/manager/sources', { name, url, key }),
-    turnSource: (name, on, title = name) => change(`${on ? '启用' : '停用'}来源 ${title}`, `/manager/sources/${encodeURIComponent(name)}/${on ? 'on' : 'off'}`),
-    removeSource: name => change(`移除来源 ${name}`, `/manager/sources/${encodeURIComponent(name)}/remove`),
-    addAuthor: ({ name, key }) => change(`信任作者 ${name}`, '/manager/authors', { name, key }),
+    addSource: ({ name, url, key }) => change(t('verify.sourceAdd', { name }), '/manager/sources', { name, url, key }),
+    turnSource: (name, on, title = name) => change(on ? t('verify.sourceOn', { name: title }) : t('verify.sourceOff', { name: title }), `/manager/sources/${encodeURIComponent(name)}/${on ? 'on' : 'off'}`),
+    removeSource: name => change(t('verify.sourceDrop', { name }), `/manager/sources/${encodeURIComponent(name)}/remove`),
+    addAuthor: ({ name, key }) => change(t('verify.author', { name }), '/manager/authors', { name, key }),
     // 照 link 给的 author 添加来源、信任作者，name 是备注名。一步没成就停下，返回那一步的结果
     welcome: async ({ name, key, shop, drop }) => {
       const steps = [
-        ...drop ? [['移除旧来源', `/manager/sources/${encodeURIComponent(drop)}/remove`]] : [],
-        ...shop ? [[`添加来源 ${shop.name}`, '/manager/sources', shop]] : [],
-        [`信任作者 ${name}`, '/manager/authors', { name, key }]
+        ...drop ? [[t('verify.sourceOld'), `/manager/sources/${encodeURIComponent(drop)}/remove`]] : [],
+        ...shop ? [[t('verify.sourceAdd', { name: shop.name }), '/manager/sources', shop]] : [],
+        [t('verify.author', { name }), '/manager/authors', { name, key }]
       ]
       let last
       for (const step of steps) if ((last = await change(...step)).state !== 'done') break
       return last
     },
-    removeAuthor: ({ name, mark }) => change(`取消信任作者 ${name}`, `/manager/authors/${mark}/remove`),
+    removeAuthor: ({ name, mark }) => change(t('verify.authorDrop', { name }), `/manager/authors/${mark}/remove`),
     // GitHub 走哪条线路：auto、direct 或镜像的代号。换不了装的是什么，不用验证身份
     line: mirror => change('', '/manager/line', { mirror }),
     testLines: () => change('', '/manager/line/test'),
     // 照看过的那张单子装，单子变了会拒绝
-    install: async (plan, seen) => settled((await sure(`安装 ${plan.items.map(x => `${x.title} ${x.version}`).join('、')}`, () => api.post('/manager/install', { plan: plan.id }))).id, seen),
+    install: async (plan, seen) => settled((await sure(t('verify.install', { plugins: plan.items.map(x => `${x.title} ${x.version}`) }), () => api.post('/manager/install', { plan: plan.id }))).id, seen),
     // purge 是连数据一起删，不能恢复
-    remove: async (name, title = name, also = [], seen, purge = false) => settled((await sure(`卸载 ${[title, ...also].join('、')}${purge ? ' 并删除数据' : ''}`, () => api.post(`/manager/${name}/remove`, { also, purge }))).id, seen),
+    remove: async (name, title = name, also = [], seen, purge = false) => settled((await sure(purge ? t('verify.purge', { plugins: [title, ...also] }) : t('verify.remove', { plugins: [title, ...also] }), () => api.post(`/manager/${name}/remove`, { also, purge }))).id, seen),
     // 把卸掉的内置插件装回来
-    bring: async (name, title = name, seen) => settled((await sure(`安装 ${title}`, () => api.post(`/manager/${name}/bring`))).id, seen)
+    bring: async (name, title = name, seen) => settled((await sure(t('verify.install', { plugins: [title] }), () => api.post(`/manager/${name}/bring`))).id, seen)
   }
 }
 

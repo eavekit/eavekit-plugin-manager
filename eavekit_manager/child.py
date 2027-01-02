@@ -13,13 +13,14 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-from eavekit import PROTOCOL, VERSION, KitError
-from eavekit.tables import done
+from eavekit import PROTOCOL, VERSION, KitError, i18n
+from eavekit.tables import UNDONE, done
 from sqlalchemy import delete, event
 
 from .live import load, mode, switches
 from .site import HEALTH, site
 from .store import Store, read
+from .text import T, pack
 
 
 def healthy(app: Any, number: int, store: Store, mark: str = "", must: tuple[str, ...] = (), kit: Any = None, probe: str = "") -> Any:
@@ -34,9 +35,10 @@ def healthy(app: Any, number: int, store: Store, mark: str = "", must: tuple[str
         nonlocal opened
         if scope["type"] == "lifespan":
             async def told(message: Any) -> None:
-                if message["type"] == "lifespan.startup.complete" and (bad := [f"{kit.broken[n].plugin.title or n}：{kit.broken[n].why}" for n in must if n in kit.broken]):
-                    store.fail(mark, "；".join(bad))
-                    message = {"type": "lifespan.startup.failed", "message": "；".join(bad)}
+                bad = [f"{kit.broken[n].plugin.title or n}：{kit.broken[n].why}" for n in must if kit and n in kit.broken]  # i18n: 框架的原因只有中文
+                if message["type"] == "lifespan.startup.complete" and bad:
+                    store.fail(mark, "；".join(bad))  # i18n: 同上
+                    message = {"type": "lifespan.startup.failed", "message": "；".join(bad)}  # i18n: 同上
                 await send(message)
 
             return await app(scope, receive, told)
@@ -89,15 +91,16 @@ def leaving_polls(app: Any, polls: Sequence[str], leaving: asyncio.Event) -> Any
 async def closed(scope: Any, receive: Any, send: Any) -> None:
     """不能跳过的坏了，又退不回去：只说一声关着，不让请求一直挂着。"""
     if scope["type"] == "http":
+        lang = i18n.pick(dict(scope["headers"]).get(b"accept-language", b"").decode("latin-1"), (i18n.SOURCE, "en"))
         head = [(b"content-type", b"text/plain; charset=utf-8"), (b"cache-control", b"no-store"), (b"retry-after", b"60")]
         await send({"type": "http.response.start", "status": 503, "headers": head})
-        await send({"type": "http.response.body", "body": "后台暂时不可用。原因和处理方法请查看服务器日志。".encode()})
+        await send({"type": "http.response.body", "body": T("closed").to(lang).encode()})
 
 
 def describe(kit: Any) -> dict[str, Any]:
     """安装的一方要知道的：差哪些升级、哪些没启动、每个插件依赖谁。"""
     lack = kit.pending()
-    todo = {x.removeprefix("没做步骤 ") for x in lack}
+    todo = {x.removeprefix(UNDONE) for x in lack}
     mine = {}
     for name in ("manager", *(p.name for p in (*kit.plugins, *getattr(kit, "gone", ())))):  # 装在环境里的，它们要哪几版框架写在安装包里
         try:
@@ -107,7 +110,7 @@ def describe(kit: Any) -> dict[str, Any]:
     every = [*kit.plugins, *(b.plugin for b in kit.broken.values() if b.plugin not in kit.plugins)]
     keep = ("name", "title", "version", "project", "essential", "depends", "suggests", "needs", "uses", "provides")
     def row(p: Any) -> dict[str, Any]:
-        return {"requires": mine.get(p.name, [])} | {k: list(v) if isinstance(v := getattr(p, k), tuple | list) else v for k in keep}
+        return {"requires": mine.get(p.name, [])} | {k: list(v) if isinstance(v := getattr(p, k), tuple | list) else v for k in keep} | {"title": i18n.about(p)[0]}
 
     return {
         "gone": [row(p) for p in getattr(kit, "gone", ())], "fixed": sorted({*getattr(kit, "fixed", ()), *(p.name for p in every if p.essential)}),
@@ -132,7 +135,7 @@ def no_room(kit: Any, now: dict[str, Any], new: dict[str, Any]) -> dict[str, str
                 f.write(b"ok")
                 f.flush()
         except Exception as e:  # 站点自己写的函数，抛什么都可能，原话给站长看
-            out[p.name] = f"文件目录不可用：{e}"
+            out[p.name] = T("fail.folder", why=f"{e}")
             continue
         if fresh:
             try:
@@ -168,7 +171,7 @@ def purge(kit: Any, here: Any, names: Sequence[str]) -> None:
     kit 是卸之前那一代，这样才知道它有哪些表。"""
     every = {p.name: p for p in (*kit.plugins, *(b.plugin for b in kit.broken.values()))}
     if lost := [n for n in names if n not in every or every[n].metadata is None and n in kit.broken]:
-        raise SystemExit(f"{'、'.join(lost)} 的代码无法加载，不知道有哪些数据表")
+        raise SystemExit(f"{'、'.join(lost)} 的代码无法加载，不知道有哪些数据表")  # i18n: 命令行
     engine = here.owner_engine()
     with engine.begin() as db:
         for name in names:
@@ -197,7 +200,7 @@ def main() -> None:
         kit.router()
         told = describe(kit)
         told["broken"] |= no_room(kit, store.generation(), store.generation(number))
-        print(json.dumps(told))
+        print(json.dumps(pack(told)))
     elif what.startswith("purge:"):
         purge(kit, here, what.removeprefix("purge:").split(","))
     elif what == "upgrade":
